@@ -1,0 +1,3649 @@
+diff --git a/cars/copart/api.py b/cars/copart/api.py
+index 9076a86f..6b0b4f9c 100644
+--- a/cars/copart/api.py
++++ b/cars/copart/api.py
+@@ -1,89 +1,588 @@
+-import json
+-
+-from .exceptions import BotDetectedError
+-
+-class CopartAPI:
+-
+-    def __init__(self, browser):
+-        self.page = browser.page
+-
+-    def _fetch(self, url, method="GET", body=None):
+-
+-        result = self.page.evaluate(
+-            """
+-            async ({url, method, body}) => {
+-
+-                const options = {
+-                    method: method,
+-                    credentials: "include",
+-                    headers: {
+-                        "Content-Type": "application/json"
+-                    }
+-                };
+-
+-                if (body)
+-                    options.body = JSON.stringify(body);
+-
+-                const r = await fetch(url, options);
+-
+-                return {
+-                    status: r.status,
+-                    type: r.headers.get("content-type"),
+-                    body: await r.text()
+-                };
+-            }
+-            """,
+-            {
+-                "url": url,
+-                "method": method,
+-                "body": body,
+-            },
+-        )
+-
+-        response = result["body"]
+-
+-        #
+-        # Copart / Incapsula bot challenge
+-        #
+-        if (
+-            "_Incapsula_Resource" in response
+-            or 'META NAME="robots"' in response
+-            or "noindex,nofollow" in response
+-        ):
+-            raise BotDetectedError("Copart bot challenge detected")
+-
+-        if result["status"] != 200:
+-            raise Exception(response)
+-
+-        if "application/json" not in (result["type"] or ""):
+-            raise Exception(response)
+-
+-        return json.loads(response)
+-
+-    def get_lot_details(self, lot_number):
+-
+-        return self._fetch(
+-            f"/public/data/lotdetails/solr/{lot_number}"
+-        )
+-
+-    def get_lot_dynamic(self, lot_number):
+-        """The live bid block: currentBid, buyTodayBid, sellerReserveMet."""
+-
+-        payload = self._fetch(
+-            f"/data/lotdetails/dynamic/{lot_number}"
+-        )
+-
+-        if payload.get("returnCode") != 1:
+-            raise Exception(payload.get("returnCodeDesc") or "dynamic failed")
+-
+-        return (payload.get("data") or {}).get("lotDetails") or {}
+-
+-    def get_lot_images(self, lot_number):
+-
+-        return self._fetch(
+-            "/public/data/lotdetails/solr/lot-images/",
+-            method="POST",
+-            body={
+-                "lotNumber": str(lot_number)
+-            },
+-        )
+\ No newline at end of file
++import json
++import time
++
++from threading import Lock
++
++from .exceptions import (
++    BotDetectedError,
++    BrowserDisconnectedError,
++    ImageEndpointUnavailableError,
++    DynamicEndpointUnavailableError,
++    SessionExpiredError,
++)
++
++
++class CopartAPI:
++    # Image challenges must not stop the independent lot-details/price updater.
++    # This state is shared by both worker threads in the updater process.
++    IMAGE_CHALLENGE_COOLDOWN_SECONDS = 15 * 60
++    IMAGE_PROBE_FAILURE_COOLDOWN_SECONDS = 60
++    _image_circuit_lock = Lock()
++    _image_circuit_open_until = 0.0
++    _image_probe_in_progress = False
++
++    @classmethod
++    def _begin_image_request(cls):
++        """Return True for the single recovery probe; otherwise allow or defer."""
++        now = time.monotonic()
++        with cls._image_circuit_lock:
++            open_until = cls._image_circuit_open_until
++            if open_until > now:
++                retry_after = max(1, int(open_until - now))
++                raise ImageEndpointUnavailableError(
++                    f"Copart image endpoint is cooling down ({retry_after}s remaining)",
++                    retry_after=retry_after,
++                )
++
++            if open_until > 0:
++                if cls._image_probe_in_progress:
++                    raise ImageEndpointUnavailableError(
++                        "Copart image endpoint recovery probe is already in progress",
++                        retry_after=30,
++                    )
++                cls._image_probe_in_progress = True
++                return True
++
++            return False
++
++    @classmethod
++    def _trip_image_circuit(cls, cooldown=None):
++        cooldown = max(1, int(
++            cooldown if cooldown is not None else cls.IMAGE_CHALLENGE_COOLDOWN_SECONDS
++        ))
++        with cls._image_circuit_lock:
++            cls._image_circuit_open_until = time.monotonic() + cooldown
++            cls._image_probe_in_progress = False
++        return cooldown
++
++    @classmethod
++    def _image_probe_succeeded(cls):
++        with cls._image_circuit_lock:
++            was_open = cls._image_circuit_open_until > 0
++            cls._image_circuit_open_until = 0.0
++            cls._image_probe_in_progress = False
++        return was_open
++
++    @classmethod
++    def _image_probe_failed(cls):
++        with cls._image_circuit_lock:
++            if cls._image_probe_in_progress:
++                cls._image_circuit_open_until = (
++                    time.monotonic() + cls.IMAGE_PROBE_FAILURE_COOLDOWN_SECONDS
++                )
++                cls._image_probe_in_progress = False
++
++    # Dynamic bid challenges must not stop independent lot-detail updates.
++    DYNAMIC_CHALLENGE_COOLDOWN_SECONDS = 15 * 60
++    DYNAMIC_PROBE_FAILURE_COOLDOWN_SECONDS = 60
++    _dynamic_circuit_lock = Lock()
++    _dynamic_circuit_open_until = 0.0
++    _dynamic_probe_in_progress = False
++
++    @classmethod
++    def _begin_dynamic_request(cls):
++        """Allow one recovery probe after cooldown; defer other requests."""
++        now = time.monotonic()
++        with cls._dynamic_circuit_lock:
++            open_until = cls._dynamic_circuit_open_until
++
++            if open_until > now:
++                retry_after = max(1, int(open_until - now))
++                raise DynamicEndpointUnavailableError(
++                    f"Copart dynamic endpoint is cooling down ({retry_after}s remaining)",
++                    retry_after=retry_after,
++                )
++
++            if open_until > 0:
++                if cls._dynamic_probe_in_progress:
++                    raise DynamicEndpointUnavailableError(
++                        "Copart dynamic endpoint recovery probe is already in progress",
++                        retry_after=30,
++                    )
++                cls._dynamic_probe_in_progress = True
++                return True
++
++            return False
++
++    @classmethod
++    def _trip_dynamic_circuit(cls, cooldown=None):
++        cooldown = max(1, int(
++            cooldown if cooldown is not None
++            else cls.DYNAMIC_CHALLENGE_COOLDOWN_SECONDS
++        ))
++        with cls._dynamic_circuit_lock:
++            cls._dynamic_circuit_open_until = time.monotonic() + cooldown
++            cls._dynamic_probe_in_progress = False
++        return cooldown
++
++    @classmethod
++    def _dynamic_probe_succeeded(cls):
++        with cls._dynamic_circuit_lock:
++            was_open = cls._dynamic_circuit_open_until > 0
++            cls._dynamic_circuit_open_until = 0.0
++            cls._dynamic_probe_in_progress = False
++        return was_open
++
++    @classmethod
++    def _dynamic_probe_failed(cls):
++        with cls._dynamic_circuit_lock:
++            if cls._dynamic_probe_in_progress:
++                cls._dynamic_circuit_open_until = (
++                    time.monotonic()
++                    + cls.DYNAMIC_PROBE_FAILURE_COOLDOWN_SECONDS
++                )
++                cls._dynamic_probe_in_progress = False
++
++    def __init__(self, browser):
++        self.browser_owner = browser
++        self.page = browser.page
++        self.user_agent = getattr(browser, "user_agent", None)
++
++    @staticmethod
++    def _looks_like_browser_disconnect(exc):
++        message = str(exc).lower()
++        markers = (
++            "target page, context or browser has been closed",
++            "connection closed while reading from the driver",
++            "browser has been closed",
++            "target closed",
++            "page.evaluate: target page",
++            "browser context has been closed",
++        )
++        return any(marker in message for marker in markers)
++
++    def _assert_browser_usable(self):
++        if self.page is None:
++            raise BrowserDisconnectedError("Copart Playwright page is missing")
++        try:
++            if self.page.is_closed():
++                raise BrowserDisconnectedError("Copart Playwright page is closed")
++        except BrowserDisconnectedError:
++            raise
++        except Exception as exc:
++            raise BrowserDisconnectedError(
++                f"Could not inspect Copart page state: {type(exc).__name__}: {exc}"
++            ) from exc
++
++        browser = getattr(self.browser_owner, "browser", None)
++        if browser is None:
++            raise BrowserDisconnectedError("Copart Chromium browser is missing")
++        try:
++            if not browser.is_connected():
++                raise BrowserDisconnectedError("Copart Chromium browser is disconnected")
++        except BrowserDisconnectedError:
++            raise
++        except Exception as exc:
++            raise BrowserDisconnectedError(
++                f"Could not inspect Copart browser state: {type(exc).__name__}: {exc}"
++            ) from exc
++
++    def _request_headers(self):
++        headers = {
++            "Accept": "application/json, text/plain, */*",
++            "Content-Type": "application/json",
++            "Origin": "https://www.copart.com",
++            "Referer": self.page.url or "https://www.copart.com/",
++        }
++
++        if self.user_agent:
++            headers["User-Agent"] = self.user_agent
++
++        return headers
++
++    def _browser_owner_disconnected(self):
++        browser = getattr(self.browser_owner, "browser", None)
++        if browser is None:
++            return True
++        try:
++            return not browser.is_connected()
++        except Exception:
++            return True
++
++    def _browser_fetch(self, url, method="GET", body=None):
++        """
++        Execute API requests through Chromium's native same-origin fetch.
++
++        BROWSER-NATIVE FETCH MAINTENANCE NOTE:
++        Copart's lot-details endpoint returned an Incapsula challenge
++        through Playwright page.request, while browser-native fetch
++        succeeded in the same authenticated browser session.
++
++        Keep API requests on page.evaluate(fetch) unless this behavior
++        is retested and confirmed to have changed.
++        """
++        method = method.upper()
++
++        if method not in ("GET", "POST"):
++            raise ValueError(f"Unsupported Copart HTTP method: {method}")
++
++        payload = json.dumps(body) if body is not None else None
++
++        # NETWORK RETRY MAINTENANCE NOTE:
++        # A browser fetch can fail at the transport/browser layer with
++        # "Failed to fetch". Retry once, but never classify this as a
++        # Copart bot challenge unless the returned response actually
++        # contains challenge evidence in _parse_json_response().
++        for attempt in range(1, 3):
++            try:
++                self._assert_browser_usable()
++                result = self.page.evaluate(
++                    """async ({url, method, body}) => {
++                        const controller = new AbortController();
++                        const timeout = setTimeout(
++                            () => controller.abort(), 30000
++                        );
++
++                        try {
++                            const options = {
++                                method,
++                                credentials: "include",
++                                signal: controller.signal
++                            };
++
++                            if (method === "POST") {
++                                options.headers = {
++                                    "Content-Type": "application/json"
++                                };
++                                options.body = body;
++                            }
++
++                            const response = await fetch(url, options);
++                            const responseBody = await response.text();
++
++                            return {
++                                status: response.status,
++                                contentType:
++                                    response.headers.get("content-type") || "",
++                                body: responseBody
++                            };
++                        } finally {
++                            clearTimeout(timeout);
++                        }
++                    }""",
++                    {
++                        "url": url,
++                        "method": method,
++                        "body": payload,
++                    },
++                )
++                return result
++
++            except BrowserDisconnectedError:
++                raise
++            except Exception as exc:
++                error_text = str(exc).lower()
++
++                # A dead page/driver cannot be repaired by retrying the same
++                # evaluate call. Bubble up a distinct error so the updater can
++                # create a fresh authenticated browser and retry this same car.
++                if (
++                    self._looks_like_browser_disconnect(exc)
++                    or self.page is None
++                    or self._browser_owner_disconnected()
++                ):
++                    raise BrowserDisconnectedError(
++                        f"Copart browser connection was lost during {url}: "
++                        f"{type(exc).__name__}: {exc}"
++                    ) from exc
++
++                # NAVIGATION DIAGNOSTICS:
++                # Log browser state when Chromium destroys the execution
++                # context during an API request. Never log cookies or tokens.
++                if (
++                    "execution context was destroyed" in error_text
++                    or "most likely because of a navigation" in error_text
++                    or "frame was detached" in error_text
++                ):
++                    try:
++                        current_url = self.page.url
++                    except Exception as state_exc:
++                        current_url = (
++                            f"<unavailable: {type(state_exc).__name__}>"
++                        )
++
++                    try:
++                        current_title = self.page.title()
++                    except Exception as state_exc:
++                        current_title = (
++                            f"<unavailable: {type(state_exc).__name__}>"
++                        )
++
++                    try:
++                        page_closed = self.page.is_closed()
++                    except Exception:
++                        page_closed = "unknown"
++
++                    print(
++                        "\\nCOPART NAVIGATION DEBUG"
++                        f" | Time: {time.strftime('%Y-%m-%d %H:%M:%S')}"
++                        f" | Attempt: {attempt}/2"
++                        f" | Requested URL: {url}"
++                        f" | Browser URL: {current_url}"
++                        f" | Page title: {current_title}"
++                        f" | Page closed: {page_closed}"
++                        f" | Error: {type(exc).__name__}: {exc}"
++                    )
++
++                if attempt == 2:
++                    raise RuntimeError(
++                        f"Copart network/browser fetch failed twice "
++                        f"for {url}: {type(exc).__name__}: {exc}"
++                    ) from exc
++
++                print(
++                    f"WARNING: Copart browser fetch failed "
++                    f"(attempt {attempt}/2) for {url}: {exc}. "
++                    "Retrying in 2 seconds."
++                )
++                time.sleep(2)
++
++    def _parse_json_response(self, result, endpoint="Copart"):
++        response_body = result["body"]
++        content_type = result["contentType"]
++        status = result["status"]
++
++        response_body_lower = response_body.lower()
++
++        if (
++            "_incapsula_resource" in response_body_lower
++            or 'meta name="robots"' in response_body_lower
++            or "noindex,nofollow" in response_body_lower
++            or "/vpwarding-" in response_body_lower
++        ):
++            raise BotDetectedError(
++                f"{endpoint} bot challenge detected"
++            )
++
++        if status != 200:
++            raise RuntimeError(
++                f"{endpoint} returned HTTP {status}: "
++                f"{response_body[:500]}"
++            )
++
++        if "application/json" not in content_type.lower():
++            raise RuntimeError(
++                f"Expected JSON from {endpoint}; "
++                f"content-type={content_type!r}; "
++                f"body={response_body[:300]}"
++            )
++
++        try:
++            return json.loads(response_body)
++        except json.JSONDecodeError as exc:
++            raise RuntimeError(
++                f"Invalid JSON from {endpoint}: {response_body[:300]}"
++            ) from exc
++
++    def _fetch(self, url, method="GET", body=None):
++        full_url = (
++            url if url.startswith(("https://", "http://"))
++            else "https://www.copart.com" + (
++                url if url.startswith("/") else "/" + url
++            )
++        )
++
++        result = self._browser_fetch(
++            full_url,
++            method=method,
++            body=body,
++        )
++
++        return self._parse_json_response(result)
++
++    def check_session(self):
++        """Return buyerNumber, or raise only when contactinfo lacks it."""
++        payload = self._fetch("/public/data/contactinfo")
++        data = payload.get("data") if isinstance(payload, dict) else None
++        contact_info = data.get("contactInfoList") if isinstance(data, dict) else None
++        buyer_number = (
++            str(contact_info.get("buyerNumber") or "").strip()
++            if isinstance(contact_info, dict)
++            else ""
++        )
++        if not buyer_number:
++            raise SessionExpiredError(
++                "Copart contactinfo response did not contain buyerNumber"
++            )
++        return buyer_number
++
++    def get_lot_details(self, lot_number):
++        return self._fetch(
++            f"/public/data/lotdetails/solr/{lot_number}"
++        )
++
++    def get_lot_dynamic(self, lot_number):
++        """Fetch optional live bids; defer this endpoint when it is challenged."""
++        is_recovery_probe = self._begin_dynamic_request()
++
++        try:
++            payload = self._fetch(
++                f"/data/lotdetails/dynamic/{lot_number}"
++            )
++        except BotDetectedError as exc:
++            cooldown = self._trip_dynamic_circuit()
++            print(
++                "\\nWARNING: Copart dynamic-bid endpoint returned a bot challenge. "
++                f"Pausing live bid requests for {cooldown // 60} minutes; "
++                "embedded bid data will be used. No login will be triggered.",
++                flush=True,
++            )
++            raise DynamicEndpointUnavailableError(
++                "Copart dynamic endpoint challenged; embedded bids will be used",
++                retry_after=cooldown,
++            ) from exc
++        except (BrowserDisconnectedError, SessionExpiredError):
++            if is_recovery_probe:
++                self._dynamic_probe_failed()
++            raise
++        except Exception as exc:
++            cooldown = self._trip_dynamic_circuit(
++                self.DYNAMIC_PROBE_FAILURE_COOLDOWN_SECONDS
++            )
++            print(
++                "\\nWARNING: Copart dynamic-bid endpoint failed. "
++                f"Pausing live bid requests for {cooldown} seconds; "
++                f"embedded bid data will be used. Reason: {type(exc).__name__}: {exc}",
++                flush=True,
++            )
++            raise DynamicEndpointUnavailableError(
++                "Copart dynamic endpoint temporarily unavailable",
++                retry_after=cooldown,
++            ) from exc
++
++        if payload.get("returnCode") != 1:
++            # A dynamic endpoint error is not proof of an expired login.
++            # Keep contactinfo validation strict: its challenge must propagate.
++            try:
++                self.check_session()
++            except (BotDetectedError, BrowserDisconnectedError, SessionExpiredError):
++                if is_recovery_probe:
++                    self._dynamic_probe_failed()
++                raise
++            except Exception as exc:
++                cooldown = self._trip_dynamic_circuit(
++                    self.DYNAMIC_PROBE_FAILURE_COOLDOWN_SECONDS
++                )
++                raise DynamicEndpointUnavailableError(
++                    "Could not validate the dynamic response; live bids deferred: "
++                    f"{type(exc).__name__}: {exc}",
++                    retry_after=cooldown,
++                ) from exc
++
++            cooldown = self._trip_dynamic_circuit(
++                self.DYNAMIC_PROBE_FAILURE_COOLDOWN_SECONDS
++            )
++            raise DynamicEndpointUnavailableError(
++                "Copart dynamic endpoint returned an error while buyerNumber remains valid",
++                retry_after=cooldown,
++            )
++
++        if is_recovery_probe and self._dynamic_probe_succeeded():
++            print(
++                "\\nCopart dynamic-bid endpoint recovery probe succeeded; "
++                "resuming live bid requests.",
++                flush=True,
++            )
++
++        return (payload.get("data") or {}).get("lotDetails") or {}
++
++    def get_lot_images(self, lot_number):
++        """Fetch image metadata without allowing media challenges to stop lot updates.
++
++        A confirmed Incapsula challenge opens a shared 15-minute circuit breaker.
++        Other media endpoint failures open a shorter 60-second breaker. Only one
++        worker probes recovery after cooldown. Authentication is never refreshed
++        merely because this optional media endpoint failed.
++        """
++        is_recovery_probe = self._begin_image_request()
++        url = (
++            "https://www.copart.com/"
++            "public/data/lotdetails/solr/lot-images/"
++        )
++
++        try:
++            result = self._browser_fetch(
++                url,
++                method="POST",
++                body={"lotNumber": str(lot_number)},
++            )
++            payload = self._parse_json_response(
++                result,
++                endpoint="Copart image endpoint",
++            )
++        except BotDetectedError as exc:
++            cooldown = self._trip_image_circuit()
++            print(
++                "\nWARNING: Copart image endpoint returned a bot challenge. "
++                f"Pausing image/video requests for {cooldown // 60} minutes; "
++                "vehicle-detail updates will continue. No login will be triggered.",
++                flush=True,
++            )
++            raise ImageEndpointUnavailableError(
++                "Copart image endpoint challenged; media work deferred",
++                retry_after=cooldown,
++            ) from exc
++        except ImageEndpointUnavailableError:
++            raise
++        except (BrowserDisconnectedError, SessionExpiredError):
++            if is_recovery_probe:
++                self._image_probe_failed()
++            raise
++        except Exception as exc:
++            cooldown = self._trip_image_circuit(
++                self.IMAGE_PROBE_FAILURE_COOLDOWN_SECONDS
++            )
++            print(
++                "\nWARNING: Copart image endpoint failed. "
++                f"Pausing image/video requests for {cooldown} seconds; "
++                "vehicle-detail updates will continue. "
++                f"Reason: {type(exc).__name__}: {exc}",
++                flush=True,
++            )
++            raise ImageEndpointUnavailableError(
++                f"Copart image endpoint temporarily unavailable: "
++                f"{type(exc).__name__}: {exc}",
++                retry_after=cooldown,
++            ) from exc
++
++        if (
++            isinstance(payload, dict)
++            and "returnCode" in payload
++            and payload.get("returnCode") != 1
++        ):
++            if is_recovery_probe:
++                self._image_probe_failed()
++            # Verify authentication separately. Do not log in just because an
++            # image request returned an application-level error.
++            try:
++                self.check_session()
++            except (BotDetectedError, BrowserDisconnectedError, SessionExpiredError):
++                if is_recovery_probe:
++                    self._image_probe_failed()
++                raise
++            except Exception as exc:
++                cooldown = self._trip_image_circuit(
++                    self.IMAGE_PROBE_FAILURE_COOLDOWN_SECONDS
++                )
++                raise ImageEndpointUnavailableError(
++                    "Could not validate Copart image response; media work deferred: "
++                    f"{type(exc).__name__}: {exc}",
++                    retry_after=cooldown,
++                ) from exc
++
++            cooldown = self._trip_image_circuit(
++                self.IMAGE_PROBE_FAILURE_COOLDOWN_SECONDS
++            )
++            raise ImageEndpointUnavailableError(
++                "Copart image endpoint returned an error while buyerNumber remains "
++                f"valid (returnCode={payload.get('returnCode')})",
++                retry_after=cooldown,
++            )
++
++        if is_recovery_probe and self._image_probe_succeeded():
++            print(
++                "\nCopart image endpoint recovery probe succeeded; "
++                "resuming image/video requests.",
++                flush=True,
++            )
++        return payload
+diff --git a/cars/copart/browser.py b/cars/copart/browser.py
+index 79adb918..8ab453ac 100644
+--- a/cars/copart/browser.py
++++ b/cars/copart/browser.py
+@@ -1,141 +1,330 @@
+-import time
+-
+-from playwright.sync_api import sync_playwright, expect
+-from django.conf import settings
+-
+-from .session import save_session
+-
+-# Copart answers /login with a challenge page when it dislikes the traffic,
+-# and the block clears on its own after a while, so a scrape that would
+-# otherwise die on the missing login form waits it out instead.
+-LOGIN_ATTEMPTS = 3
+-LOGIN_BACKOFF = (300, 900)
+-
+-
+-class CopartBrowser:
+-
+-    def __init__(self):
+-        self.playwright = None
+-        self.browser = None
+-        self.context = None
+-        self.page = None
+-
+-
+-
+-    def relogin(self):
+-
+-        self.close()
+-
+-        return self.login()
+-
+-
+-    def login(self):
+-
+-        for attempt in range(1, LOGIN_ATTEMPTS + 1):
+-            try:
+-                return self._login_once()
+-            except Exception as exc:
+-                # A failed attempt leaves a browser and a challenged context
+-                # behind; the next try needs clean cookies to have a chance.
+-                self.close()
+-                if attempt == LOGIN_ATTEMPTS:
+-                    raise
+-                pause = LOGIN_BACKOFF[
+-                    min(attempt - 1, len(LOGIN_BACKOFF) - 1)
+-                ]
+-                print(
+-                    f"Copart login attempt {attempt}/{LOGIN_ATTEMPTS} "
+-                    f"failed ({type(exc).__name__}); retrying in "
+-                    f"{pause // 60} min"
+-                )
+-                time.sleep(pause)
+-
+-    def _login_once(self):
+-
+-        self.playwright = sync_playwright().start()
+-
+-        self.browser = self.playwright.chromium.launch(
+-            headless=False,
+-            slow_mo=50,
+-        )
+-
+-        self.context = self.browser.new_context()
+-
+-        self.page = self.context.new_page()
+-
+-        self.page.goto("https://www.copart.com/login", timeout=65000)
+-
+-        print("URL:", self.page.url)
+-        print("Title:", self.page.title())
+-
+-        self.page.screenshot(path="copart_login_debug.png", full_page=True)
+-
+-        email = self.page.locator("#email-member-number")
+-
+-
+-
+-        expect(email).to_be_visible(timeout=65000)
+-        self.page.locator("#email-member-number").fill(
+-            settings.COPART_EMAIL
+-        , timeout=65000)
+-
+-        self.page.locator("#member-password").fill(
+-            settings.COPART_PASSWORD
+-        , timeout=65000)
+-
+-        self.page.get_by_role("button",name="Sign in",exact=True,).click()
+-        # self.page.get_by_role("button", name="Sign in").click()
+-
+-        self.page.wait_for_url("**/dashboard",
+-        timeout=30000)
+-
+-        self.page.wait_for_load_state("networkidle",
+-        timeout=30000)
+-
+-        print("Logged into Copart")
+-
+-        self.store_session()
+-
+-        return self
+-
+-    def store_session(self):
+-        """Hand the logged-in session to the web process (live_refresh)."""
+-
+-        try:
+-            save_session(
+-                self.context.cookies(),
+-                self.page.evaluate("() => navigator.userAgent"),
+-            )
+-        except Exception as exc:
+-            print("Could not store Copart session:", exc)
+-
+-    def close(self):
+-
+-        try:
+-            if self.page:
+-                self.page.close()
+-        except Exception:
+-            pass
+-
+-        try:
+-            if self.context:
+-                self.context.close()
+-        except Exception:
+-            pass
+-
+-        try:
+-            if self.browser:
+-                self.browser.close()
+-        except Exception:
+-            pass
+-
+-        try:
+-            if self.playwright:
+-                self.playwright.stop()
+-        except Exception:
+-            pass
+-
+-        self.page = None
+-        self.context = None
+-        self.browser = None
++import json
++import os
++import tempfile
++import time
++from threading import Lock
++
++from playwright.sync_api import sync_playwright, expect
++from django.conf import settings
++
++from .session import save_session
++from .exceptions import (
++    BotDetectedError,
++    BrowserDisconnectedError,
++    SessionExpiredError,
++)
++
++# Surface known login challenges immediately so the updater can stop
++# without repeatedly retrying a blocked login page.
++LOGIN_ATTEMPTS = 4
++LOGIN_BACKOFF = (60, 60, 60)
++
++STORAGE_DIR = os.path.join(settings.BASE_DIR, "cars", "copart", "storage")
++BROWSER_STATE_FILE = os.path.join(STORAGE_DIR, "copart_browser_state.json")
++BROWSER_STATE_LOCK = Lock()
++
++
++class BrowserStatePersistenceError(RuntimeError):
++    """Raised when an authenticated Playwright state cannot be persisted."""
++
++
++class CopartBrowser:
++
++    def __init__(self):
++        self.playwright = None
++        self.browser = None
++        self.context = None
++        self.page = None
++        self.user_agent = None
++
++
++
++    @staticmethod
++    def has_saved_state():
++        """Return whether a persisted Playwright browser state exists."""
++        return os.path.isfile(BROWSER_STATE_FILE)
++
++    def restore_session(self):
++        """Restore saved browser state and require buyerNumber validation.
++
++        A missing/corrupt state, network failure, or bot challenge is not
++        treated as proof of an expired login. Only check_session() raising
++        SessionExpiredError permits the caller to perform a credential login.
++        """
++        if not self.has_saved_state():
++            raise FileNotFoundError(
++                f"Saved Copart browser state does not exist: {BROWSER_STATE_FILE}"
++            )
++
++        try:
++            self.playwright = sync_playwright().start()
++            self.browser = self.playwright.chromium.launch(
++                headless=False,
++                slow_mo=50,
++            )
++            self.context = self.browser.new_context(
++                storage_state=BROWSER_STATE_FILE
++            )
++            self.page = self.context.new_page()
++            self.page.goto(
++                "https://www.copart.com/dashboard",
++                timeout=65000,
++                wait_until="domcontentloaded",
++            )
++
++            page_title = (self.page.title() or "").strip()
++            page_url = (self.page.url or "").lower()
++
++            self.user_agent = self.page.evaluate(
++                "() => navigator.userAgent"
++            )
++
++            # Validate authentication using buyerNumber BEFORE interpreting
++            # the dashboard page title or URL. A blank/challenge-like UI page
++            # alone does not prove that the saved session has expired.
++            from .api import CopartAPI
++            CopartAPI(self).check_session()
++
++            if not page_title or "/vpwarding-" in page_url:
++                print(
++                    "WARNING: Copart dashboard navigation returned a "
++                    "blank or challenge-like page, but buyerNumber was "
++                    "verified. Reusing the authenticated saved session."
++                )
++
++            print("Reused saved Copart session (buyerNumber verified)")
++            self.store_session()
++            return self
++        except Exception:
++            self.close()
++            raise
++
++    def relogin(self):
++        """Recover from saved state first; log in only after buyerNumber fails."""
++        self.close()
++        replacement = CopartBrowser()
++        if not replacement.has_saved_state():
++            raise BrowserDisconnectedError(
++                "No saved Copart browser state is available; refusing an "
++                "unverified automatic credential login"
++            )
++        try:
++            return replacement.restore_session()
++        except SessionExpiredError:
++            replacement.close()
++            return CopartBrowser().login()
++
++
++    def login(self):
++
++        for attempt in range(1, LOGIN_ATTEMPTS + 1):
++            try:
++                return self._login_once()
++            except (BotDetectedError, BrowserStatePersistenceError):
++                # A challenge or state-write failure must not trigger another login.
++                self.close()
++                raise
++            except Exception as exc:
++                # A failed attempt leaves a browser and a challenged context
++                # behind; the next try needs clean cookies to have a chance.
++                self.close()
++                if attempt == LOGIN_ATTEMPTS:
++                    raise
++                pause = LOGIN_BACKOFF[
++                    min(attempt - 1, len(LOGIN_BACKOFF) - 1)
++                ]
++                print(
++                    f"Copart login attempt {attempt}/{LOGIN_ATTEMPTS} "
++                    f"failed ({type(exc).__name__}); retrying in "
++                    f"{pause // 60} min"
++                )
++                time.sleep(pause)
++
++    def _login_once(self):
++
++        self.playwright = sync_playwright().start()
++
++        self.browser = self.playwright.chromium.launch(
++            headless=False,
++            slow_mo=50,
++        )
++
++        self.context = self.browser.new_context()
++
++        self.page = self.context.new_page()
++
++        self.page.goto(
++            "https://www.copart.com/login",
++            timeout=65000,
++            wait_until="domcontentloaded",
++        )
++
++        page_title = (self.page.title() or "").strip()
++        print("URL:", self.page.url)
++        print("Title:", page_title)
++
++        # Capture user agent before login navigation begins.
++        self.user_agent = self.page.evaluate(
++            "() => navigator.userAgent"
++        )
++
++        self.page.screenshot(path="copart_login_debug.png", full_page=True)
++
++        # Copart challenge pages observed during testing have an empty title.
++        # A normal Copart title allows the login flow to continue.
++        page_url = (self.page.url or "").lower()
++
++        if not page_title or "/vpwarding-" in page_url:
++            raise BotDetectedError(
++                "Copart login page returned a bot challenge "
++                f"(title={page_title!r})"
++            )
++
++        email = self.page.locator("#email-member-number")
++
++
++
++        expect(email).to_be_visible(timeout=20000)
++        self.page.locator("#email-member-number").fill(
++            settings.COPART_EMAIL
++        , timeout=65000)
++
++        self.page.locator("#member-password").fill(
++            settings.COPART_PASSWORD
++        , timeout=65000)
++
++        self.page.get_by_role("button",name="Sign in",exact=True,).click()
++        # self.page.get_by_role("button", name="Sign in").click()
++
++        self.page.wait_for_url("**/dashboard",
++        timeout=30000)
++
++
++        # Do not trust the dashboard redirect alone. Copart's buyer number is
++        # the authoritative indicator that the authenticated session works.
++        from .api import CopartAPI
++        CopartAPI(self).check_session()
++
++        print("Logged into Copart (buyerNumber verified)")
++
++        self.store_session()
++
++        return self
++
++    def refresh_page(self):
++        """Recycle the long-lived renderer while preserving context cookies."""
++        if self.browser is None or self.context is None:
++            raise BrowserDisconnectedError("Copart browser context is unavailable")
++        try:
++            if not self.browser.is_connected():
++                raise BrowserDisconnectedError("Copart Chromium browser is disconnected")
++            if self.page is not None and not self.page.is_closed():
++                self.page.close()
++            self.page = self.context.new_page()
++            self.page.goto(
++                "https://www.copart.com/dashboard",
++                timeout=65000,
++                wait_until="domcontentloaded",
++            )
++            page_url = (self.page.url or "").lower()
++            page_title = (self.page.title() or "").strip()
++
++            # The authenticated contact endpoint is authoritative. Do not
++            # reject a reusable session solely because the UI title is blank.
++            from .api import CopartAPI
++            CopartAPI(self).check_session()
++
++            if not page_title or "/vpwarding-" in page_url:
++                print(
++                    "WARNING: Copart page recycle returned a blank or "
++                    "challenge-like page, but buyerNumber was verified."
++                )
++            return self
++        except (
++            BotDetectedError,
++            SessionExpiredError,
++            BrowserDisconnectedError,
++            BrowserStatePersistenceError,
++        ):
++            raise
++        except Exception as exc:
++            raise BrowserDisconnectedError(
++                f"Could not recycle Copart page: {type(exc).__name__}: {exc}"
++            ) from exc
++
++    def save_browser_state(self):
++        """Atomically persist Playwright cookies and localStorage (mode 0600)."""
++        if self.context is None:
++            raise BrowserStatePersistenceError(
++                "Cannot save Copart browser state: context is unavailable"
++            )
++
++        tmp_path = None
++        try:
++            state = self.context.storage_state()
++            os.makedirs(STORAGE_DIR, exist_ok=True)
++            with BROWSER_STATE_LOCK:
++                fd, tmp_path = tempfile.mkstemp(
++                    dir=STORAGE_DIR,
++                    prefix=".copart_browser_state.",
++                )
++                with os.fdopen(fd, "w", encoding="utf-8") as handle:
++                    json.dump(state, handle)
++                    handle.flush()
++                    os.fsync(handle.fileno())
++                os.chmod(tmp_path, 0o600)
++                os.replace(tmp_path, BROWSER_STATE_FILE)
++                tmp_path = None
++                os.chmod(BROWSER_STATE_FILE, 0o600)
++        except Exception as exc:
++            if tmp_path:
++                try:
++                    os.unlink(tmp_path)
++                except OSError:
++                    pass
++            raise BrowserStatePersistenceError(
++                f"Could not persist Copart browser state: {type(exc).__name__}: {exc}"
++            ) from exc
++
++    def store_session(self):
++        """Store web-process cookies and private Playwright browser state."""
++        try:
++            cookies = self.context.cookies()
++            save_session(cookies, self.user_agent)
++        except Exception as exc:
++            # Keep the existing web-process session behavior; browser-state
++            # persistence below is mandatory for safe multi-worker reuse.
++            print("Could not store Copart web-process session:", exc)
++
++        self.save_browser_state()
++
++    def close(self):
++
++        try:
++            if self.page:
++                self.page.close()
++        except Exception:
++            pass
++
++        try:
++            if self.context:
++                self.context.close()
++        except Exception:
++            pass
++
++        try:
++            if self.browser:
++                self.browser.close()
++        except Exception:
++            pass
++
++        try:
++            if self.playwright:
++                self.playwright.stop()
++        except Exception:
++            pass
++
++        self.page = None
++        self.context = None
++        self.browser = None
+         self.playwright = None
+\ No newline at end of file
+diff --git a/cars/copart/exceptions.py b/cars/copart/exceptions.py
+index 190669f9..384cb6d3 100644
+--- a/cars/copart/exceptions.py
++++ b/cars/copart/exceptions.py
+@@ -1,10 +1,30 @@
+-class SessionExpiredError(Exception):
+-    pass
+-
+-
+-class LotNotAvailableError(Exception):
+-    pass
+-
+-
+-class BotDetectedError(Exception):
+-    pass
+\ No newline at end of file
++class SessionExpiredError(Exception):
++    pass
++
++
++class BrowserDisconnectedError(RuntimeError):
++    """Raised when the Playwright page, browser, or driver connection is gone."""
++
++
++class LotNotAvailableError(Exception):
++    pass
++
++
++class BotDetectedError(Exception):
++    pass
++
++
++class ImageEndpointUnavailableError(Exception):
++    """Image/video metadata is temporarily unavailable; lot details may continue."""
++
++    def __init__(self, message, retry_after=0):
++        super().__init__(message)
++        self.retry_after = max(0, int(retry_after or 0))
++
++
++class DynamicEndpointUnavailableError(Exception):
++    """Live bid data is temporarily unavailable; embedded bid data may be used."""
++
++    def __init__(self, message, retry_after=0):
++        super().__init__(message)
++        self.retry_after = max(0, int(retry_after or 0))
+diff --git a/cars/copart/mapper.py b/cars/copart/mapper.py
+index 6d2e4f93..250692d0 100644
+--- a/cars/copart/mapper.py
++++ b/cars/copart/mapper.py
+@@ -1,184 +1,242 @@
+-from datetime import datetime, timezone
+-
+-
+-class CopartMapper:
+-
+-    @staticmethod
+-    def _get_lot(data):
+-        return data["data"]["lotDetails"]
+-
+-    @staticmethod
+-    def update_car(car, data, images):
+-        lot = CopartMapper._get_lot(data)
+-        dynamic = lot.get("dynamicLotDetails", {})
+-
+-        # ======================
+-        # Basic
+-        # ======================
+-
+-        new_vin = (lot.get("fv") or "").strip()
+-
+-        # Keep an existing full VIN if Copart temporarily returns a masked VIN.
+-        if new_vin.endswith("******"):
+-            if not car.vin or car.vin.endswith("******"):
+-                car.vin = new_vin
+-        else:
+-            # Full VIN returned by Copart.
+-            car.vin = new_vin
+-        lot_number = lot.get("ln")
+-
+-        if lot_number:
+-            car.lot_number = f"https://www.copart.com/lot/{lot_number}"
+-        car.auction = "Copart"
+-
+-        # ======================
+-        # Vehicle
+-        # ======================
+-
+-        car.mkn = lot.get("mkn")
+-        car.lmg = lot.get("lmg")
+-        car.lcy = lot.get("lcy")
+-
+-        car.egn = lot.get("egn")
+-        car.clr = lot.get("clr")
+-        car.tmtp = lot.get("tmtp")
+-        car.ft = lot.get("ft")
+-        car.hk = lot.get("hk")
+-        car.cy = lot.get("cy")
+-        car.drv = lot.get("drv")
+-        car.bstl = lot.get("bstl")
+-        car.vehTypDesc = lot.get("vehTypDesc")
+-        car.vehicleTypeCode = lot.get("vehicleTypeCode")
+-
+-        # ======================
+-        # Seller
+-        # ======================
+-
+-        car.seller = lot.get("scn")
+-        car.scn = lot.get("scn")
+-
+-        # ======================
+-        # Auction
+-        # ======================
+-
+-        car.buyTodayBid = dynamic.get("buyTodayBid")
+-        car.buyerNumber = dynamic.get("buyerNumber")
+-        car.currentBid = dynamic.get("currentBid")
+-        car.sellerReserveMet = dynamic.get("sellerReserveMet")
+-        car.lotSold = dynamic.get("lotSold")
+-        car.saleStatus = dynamic.get("saleStatus")
+-
+-        # legacy values also returned
+-        car.hb = lot.get("hb")
+-        car.bnp = lot.get("bnp")
+-        car.ss = lot.get("ss")
+-        car.bndc = lot.get("bndc")
+-        car.aan = lot.get("aan")
+-        car.at = lot.get("at")
+-
+-        # ======================
+-        # Pricing
+-        # ======================
+-
+-        car.lotPlugAcv = lot.get("lotPlugAcv")
+-        car.la = lot.get("la")
+-        car.rc = lot.get("rc")
+-        car.orr = lot.get("orr")
+-
+-        # ======================
+-        # Odometer
+-        # ======================
+-
+-        car.odometerUOM = lot.get("odometerUOM")
+-        car.obc = lot.get("obc")
+-        car.ord = lot.get("ord")
+-
+-        # ======================
+-        # Description
+-        # ======================
+-
+-        car.ld = lot.get("ld")
+-        car.slug = lot.get("ldu")
+-
+-        # ======================
+-        # Title
+-        # ======================
+-
+-        car.td = lot.get("td")
+-        car.tgc = lot.get("tgc")
+-        car.tgd = lot.get("tgd")
+-
+-        # ======================
+-        # Damage
+-        # ======================
+-
+-        car.dd = lot.get("dd")
+-        car.sdd = lot.get("sdd")
+-
+-        # ======================
+-        # Yard
+-        # ======================
+-
+-        car.yn = lot.get("yn")
+-        car.slfg = bool(lot.get("slfg"))
+-        car.locCity = lot.get("locCity")
+-        car.locState = lot.get("locState")
+-
+-        # ======================
+-        # Misc
+-        # ======================
+-
+-        car.ts = lot.get("ts")
+-        car.stt = lot.get("stt")
+-        car.ess = lot.get("ess")
+-        car.lcd = lot.get("lcd")
+-
+-        # ======================
+-        # Dates
+-        # ======================
+-
+-        if lot.get("ad"):
+-            car.auction_date = lot["ad"]
+-            car.ad = datetime.fromtimestamp(
+-                lot["ad"] / 1000,
+-                tz=timezone.utc,
+-            )
+-
+-        if lot.get("lad"):
+-            car.lad = datetime.fromtimestamp(
+-                lot["lad"] / 1000,
+-                tz=timezone.utc,
+-            )
+-
+-        CopartMapper.update_images(car, images)
+-
+-        return car
+-
+-
+-    @staticmethod
+-    def update_images(car, images):
+-
+-        image_list = (
+-            images
+-            .get("data", {})
+-            .get("imagesList", {})
+-            .get("IMAGE", [])
+-        )
+-
+-        image_list = sorted(
+-            image_list,
+-            key=lambda x: x.get("imageSeqNumber", 0)
+-        )
+-
+-        for i in range(1, 17):
+-
+-            setattr(car, f"imageL{i}", None)
+-            setattr(car, f"imageH{i}", None)
+-
+-        for index, image in enumerate(image_list[:16], start=1):
+-
+-            full = image.get("fullUrl")
+-            high = image.get("highResUrl") or full
+-
+-            setattr(car, f"imageL{index}", full)
+-            setattr(car, f"imageH{index}", high)
++from datetime import datetime, timezone
++
++
++class CopartMapper:
++
++    @staticmethod
++    def _get_lot(data):
++        return data["data"]["lotDetails"]
++
++    @staticmethod
++    def update_car(car, data, images):
++        lot = CopartMapper._get_lot(data)
++        dynamic = lot.get("dynamicLotDetails", {})
++
++        # ======================
++        # Basic
++        # ======================
++
++        new_vin = (lot.get("fv") or "").strip()
++
++        # Keep an existing full VIN if Copart temporarily returns a masked VIN.
++        if new_vin.endswith("******"):
++            if not car.vin or car.vin.endswith("******"):
++                car.vin = new_vin
++        else:
++            # Full VIN returned by Copart.
++            car.vin = new_vin
++        lot_number = lot.get("ln")
++
++        if lot_number:
++            car.lot_number = f"https://www.copart.com/lot/{lot_number}"
++        car.auction = "Copart"
++
++        # ======================
++        # Vehicle
++        # ======================
++
++        car.mkn = lot.get("mkn")
++        car.lmg = lot.get("lmg")
++        car.lcy = lot.get("lcy")
++
++        car.egn = lot.get("egn")
++        car.clr = lot.get("clr")
++        car.tmtp = lot.get("tmtp")
++        car.ft = lot.get("ft")
++        car.hk = lot.get("hk")
++        car.cy = lot.get("cy")
++        car.drv = lot.get("drv")
++        # Normalize Copart's native body-style values without making
++        # external NHTSA requests inside the auction updater.
++        from cars.utils import normalize_body_style
++
++        raw_bstl = lot.get("bstl")
++        incoming_bstl = normalize_body_style(raw_bstl)
++        existing_bstl = normalize_body_style(getattr(car, "bstl", ""))
++
++        raw_bstl_key = " ".join(
++            str(raw_bstl or "").strip().upper().split()
++        )
++        generic_pickup = raw_bstl_key in {
++            "PICKUP", "PICK-UP", "PICKUP TRUCK", "PICK-UP TRUCK"
++        }
++
++        if generic_pickup and existing_bstl in {
++            "SEDAN", "SUV", "MOTORCYCLE"
++        }:
++            # Do not let a generic Copart PICKUP overwrite a previously
++            # corrected classification.
++            car.bstl = existing_bstl
++        elif incoming_bstl:
++            car.bstl = incoming_bstl
++        elif existing_bstl:
++            # Preserve an existing usable classification if Copart sends
++            # an empty or unrecognized body-style value.
++            car.bstl = existing_bstl
++        elif raw_bstl:
++            # Keep the original raw value for later review if it is unknown.
++            car.bstl = raw_bstl
++        car.vehTypDesc = lot.get("vehTypDesc")
++        car.vehicleTypeCode = lot.get("vehicleTypeCode")
++
++        # ======================
++        # Seller
++        # ======================
++
++        car.seller = lot.get("scn")
++        car.scn = lot.get("scn")
++
++        # ======================
++        # Auction
++        # ======================
++
++        car.buyTodayBid = dynamic.get("buyTodayBid")
++        car.buyerNumber = dynamic.get("buyerNumber")
++        car.currentBid = dynamic.get("currentBid")
++        car.sellerReserveMet = dynamic.get("sellerReserveMet")
++        car.lotSold = dynamic.get("lotSold")
++        car.saleStatus = dynamic.get("saleStatus")
++
++        # legacy values also returned
++        car.hb = lot.get("hb")
++        car.bnp = lot.get("bnp")
++        car.ss = lot.get("ss")
++        car.bndc = lot.get("bndc")
++        car.aan = lot.get("aan")
++        car.at = lot.get("at")
++
++        # Copart "ahb" = last completed sale price.
++        # Only overwrite on a valid positive value so
++        # a relisted car keeps its previous price.
++        try:
++            ahb = float(lot.get("ahb"))
++        except (TypeError, ValueError):
++            ahb = None
++        if ahb is not None and ahb > 0:
++            car.last_sale_price = ahb
++
++        # ======================
++        # Pricing
++        # ======================
++
++        car.lotPlugAcv = lot.get("lotPlugAcv")
++        car.la = lot.get("la")
++        car.rc = lot.get("rc")
++        car.orr = lot.get("orr")
++
++        # ======================
++        # Odometer
++        # ======================
++
++        car.odometerUOM = lot.get("odometerUOM")
++        car.obc = lot.get("obc")
++        car.ord = lot.get("ord")
++
++        # ======================
++        # Description
++        # ======================
++
++        car.ld = lot.get("ld")
++        car.slug = lot.get("ldu")
++
++        # ======================
++        # Title
++        # ======================
++
++        car.td = lot.get("td")
++        car.tgc = lot.get("tgc")
++        car.tgd = lot.get("tgd")
++
++        # ======================
++        # Damage
++        # ======================
++
++        car.dd = lot.get("dd")
++        car.sdd = lot.get("sdd")
++
++        # ======================
++        # Yard
++        # ======================
++
++        car.yn = lot.get("yn")
++        car.slfg = bool(lot.get("slfg"))
++        car.locCity = lot.get("locCity")
++        car.locState = lot.get("locState")
++
++        # ======================
++        # Misc
++        # ======================
++
++        car.ts = lot.get("ts")
++        car.stt = lot.get("stt")
++        car.ess = lot.get("ess")
++        car.lcd = lot.get("lcd")
++
++        # ======================
++        # Dates
++        # ======================
++
++        if lot.get("ad"):
++            car.auction_date = lot["ad"]
++            car.ad = datetime.fromtimestamp(
++                lot["ad"] / 1000,
++                tz=timezone.utc,
++            )
++
++        if lot.get("lad"):
++            car.lad = datetime.fromtimestamp(
++                lot["lad"] / 1000,
++                tz=timezone.utc,
++            )
++
++        CopartMapper.update_images(car, images)
++
++        return car
++
++
++
++    @staticmethod
++    def update_images(car, images):
++        """Fill missing image fields without erasing existing URLs."""
++
++        if not isinstance(images, dict):
++            return car
++
++        image_list = (
++            (images.get("data") or {})
++            .get("imagesList", {})
++            .get("IMAGE", [])
++        )
++
++        if isinstance(image_list, dict):
++            image_list = [image_list]
++
++        if not isinstance(image_list, list) or not image_list:
++            return car
++
++        for image in image_list:
++            if not isinstance(image, dict):
++                continue
++
++            try:
++                seq = int(image.get("imageSeqNumber") or 0)
++            except (TypeError, ValueError):
++                continue
++
++            if not 1 <= seq <= 16:
++                continue
++
++            full = image.get("fullUrl")
++            high = image.get("highResUrl") or full
++
++            low_field = f"imageL{seq}"
++            high_field = f"imageH{seq}"
++
++            if full and not getattr(car, low_field, None):
++                setattr(car, low_field, full)
++
++            if high and not getattr(car, high_field, None):
++                setattr(car, high_field, high)
++
++        return car
++
+diff --git a/cars/copart/prices.py b/cars/copart/prices.py
+index ca7e975f..f102512a 100644
+--- a/cars/copart/prices.py
++++ b/cars/copart/prices.py
+@@ -51,13 +51,30 @@ def apply_lot_prices(pk, lot_data, dynamic, source):
+     }
+     if "sellerReserveMet" in dynamic:
+         fields["sellerReserveMet"] = dynamic.get("sellerReserveMet")
++    # Copart "ahb" = last completed sale price. Only write it when it is
++    # a valid positive number, so a relisted car keeps its previous price.
++    try:
++        ahb = float(lot_data.get("ahb"))
++    except (TypeError, ValueError):
++        ahb = None
++    if ahb is not None and ahb > 0:
++        fields["last_sale_price"] = ahb
+     Car.objects.filter(pk=pk).update(**fields)
+ 
+     bid, buy_now = copart_prices(
+         fields["currentBid"], fields["hb"],
+         fields["buyTodayBid"], fields["bnp"],
+     )
+-    record_price_snapshot(pk, bid, buy_now, lot_sold, source)
++    # Preserve and snapshot ahb (last completed sale price), not just live bid.
++    snapshot_sale_price = ahb if ahb is not None and ahb > 0 else (
++        Car.objects.filter(pk=pk)
++        .values_list("last_sale_price", flat=True)
++        .first()
++    )
++    record_price_snapshot(
++        pk, bid, buy_now, lot_sold, source,
++        last_sale_price=snapshot_sale_price,
++    )
+     logger.info(
+         "Copart prices for pk=%s (%s): bid=%s buy_now=%s sold=%s "
+         "reserve_met=%s status=%s",
+diff --git a/cars/copart/service.py b/cars/copart/service.py
+index 1f188ec2..23d90316 100644
+--- a/cars/copart/service.py
++++ b/cars/copart/service.py
+@@ -4,8 +4,11 @@ from .api import CopartAPI
+ from .mapper import CopartMapper
+ from .exceptions import (
+     SessionExpiredError,
++    BrowserDisconnectedError,
+     LotNotAvailableError,
+     BotDetectedError,
++    DynamicEndpointUnavailableError,
++    ImageEndpointUnavailableError,
+ )
+ 
+ # class SessionExpiredError(Exception):
+@@ -45,7 +48,10 @@ class CopartService:
+         """
+         try:
+             return self.api.get_lot_dynamic(lot)
+-        except BotDetectedError:
++        except DynamicEndpointUnavailableError:
++            # The dynamic endpoint is optional; callers retain embedded bid data.
++            return {}
++        except (BotDetectedError, SessionExpiredError, BrowserDisconnectedError):
+             raise
+         except Exception as exc:
+             print(f"WARNING: Lot {lot} dynamic bid fetch failed: {exc}")
+@@ -65,14 +71,16 @@ class CopartService:
+         details = self.api.get_lot_details(lot)
+ 
+         if details.get("returnCode") != 1:
+-            raise SessionExpiredError(
+-                f"Lot {lot}: unexpected API response "
+-                f"(returnCode={details.get('returnCode')})"
++            self.api.check_session()
++            raise RuntimeError(
++                f"Lot {lot}: unexpected API response while contactinfo still "
++                f"contains buyerNumber (returnCode={details.get('returnCode')})"
+             )
+ 
+         lot_data = (details.get("data") or {}).get("lotDetails")
+ 
+         if lot_data is None:
++            self.api.check_session()
+             raise LotNotAvailableError(f"Lot {lot}: no lot details available.")
+ 
+         dynamic = {
+@@ -89,11 +97,13 @@ class CopartService:
+ 
+         details = self.api.get_lot_details(lot)
+ 
+-        # A valid Copart response should have returnCode == 1
++        # A lot response alone cannot prove the login expired. Confirm using
++        # Copart's authenticated contact endpoint (buyerNumber).
+         if details.get("returnCode") != 1:
+-            raise SessionExpiredError(
+-                f"Lot {lot}: unexpected API response "
+-                f"(returnCode={details.get('returnCode')})"
++            self.api.check_session()
++            raise RuntimeError(
++                f"Lot {lot}: unexpected API response while contactinfo still "
++                f"contains buyerNumber (returnCode={details.get('returnCode')})"
+             )
+ 
+         data = details.get("data") or {}
+@@ -102,6 +112,7 @@ class CopartService:
+         # Valid response, but this lot has no details.
+         # This is NOT a session expiration.
+         if lot_data is None:
++            self.api.check_session()
+             raise LotNotAvailableError(
+                 f"Lot {lot}: no lot details available."
+             )
+@@ -118,19 +129,32 @@ class CopartService:
+         vin = (lot_data.get("fv") or "").strip()
+         lot_sold = lot_data.get("lotSold", False)
+ 
++        for field in car.TRACKED_HISTORY_FIELDS:
++            setattr(car, f"_original_{field}", getattr(car, field))
+ 
+-        car._original_bnp = car.bnp
+-        car._original_hb = car.hb
+-        car._original_decimalHighBidAmount = car.decimalHighBidAmount
+-        car._original_minimumBidAmount = car.minimumBidAmount
+-
++        # Image/video metadata is optional for a successful vehicle update.
++        # A challenged or unavailable media endpoint must not block saving
++        # VIN, sold status, prices, title, damage, yard, or other lot details.
++        try:
++            images = self.api.get_lot_images(lot)
++            media_checked = True
++        except ImageEndpointUnavailableError:
++            images = None
++            media_checked = False
+ 
+         CopartMapper.update_car(
+             car,
+             details,
+-            self.api.get_lot_images(lot),
++            images,
+         )
+ 
++        if media_checked:
++            from cars.video_utils import extract_copart_video_url
++            car._copart_video_candidate = extract_copart_video_url(images, lot)
++        else:
++            car._copart_video_candidate = None
++        car._copart_video_media_checked = media_checked
++
+         # Masked VIN is common for active lots.
+         if vin.endswith("******") and not lot_sold:
+             print(
+@@ -139,59 +163,3 @@ class CopartService:
+             )
+ 
+         return car
+-
+-# import re
+-
+-# from .api import CopartAPI
+-# from .mapper import CopartMapper
+-
+-
+-# class SessionExpiredError(Exception):
+-#     """Raised when the Copart session is no longer valid."""
+-#     pass
+-
+-
+-# class CopartService:
+-
+-#     def __init__(self, browser):
+-#         self.api = CopartAPI(browser)
+-
+-#     @staticmethod
+-#     def extract_lot_number(url):
+-#         m = re.search(r"/lot/(\d+)", url)
+-
+-#         if not m:
+-#             raise ValueError(url)
+-
+-#         return m.group(1)
+-
+-#     def update_car(self, car):
+-#         lot = self.extract_lot_number(car.lot_number)
+-
+-#         details = self.api.get_lot_details(lot)
+-
+-#         lot_data = details.get("data", {}).get("lotDetails", {})
+-
+-#         if not lot_data:
+-#             raise SessionExpiredError(
+-#                 f"Lot {lot}: no lot details returned"
+-#             )
+-
+-#         vin = (lot_data.get("fv") or "").strip()
+-#         lot_sold = lot_data.get("lotSold", False)
+-
+-#         # Update everything we can
+-#         CopartMapper.update_car(
+-#             car,
+-#             details,
+-#             self.api.get_lot_images(lot),
+-#         )
+-
+-#         # Masked VIN does NOT necessarily mean the session expired.
+-#         if vin.endswith("******") and not lot_sold:
+-#             print(
+-#                 f"WARNING: Lot {lot} returned a masked VIN ({vin}). "
+-#                 "Continuing without re-login."
+-#             )
+-
+-#         return car
+diff --git a/cars/copart/service1.py b/cars/copart/service1.py
+index 8481e50e..48ccc3ec 100644
+--- a/cars/copart/service1.py
++++ b/cars/copart/service1.py
+@@ -1,6 +1,7 @@
+ import re
+ 
+ from .api import CopartAPI
++from .exceptions import ImageEndpointUnavailableError
+ from .mapper import CopartMapper
+ 
+ 
+@@ -39,10 +40,16 @@ class CopartService:
+         lot_sold = lot_data.get("lotSold", False)
+ 
+         # Update everything we can
++        try:
++            images = self.api.get_lot_images(lot)
++        except ImageEndpointUnavailableError:
++            # Image metadata is optional; preserve the vehicle-detail update.
++            images = None
++
+         CopartMapper.update_car(
+             car,
+             details,
+-            self.api.get_lot_images(lot),
++            images,
+         )
+ 
+         # Masked VIN does NOT necessarily mean the session expired.
+diff --git a/cars/management/commands/update_copart.py b/cars/management/commands/update_copart.py
+index 707d4c2d..a31b5b5d 100644
+--- a/cars/management/commands/update_copart.py
++++ b/cars/management/commands/update_copart.py
+@@ -1,566 +1,1044 @@
+-import os
+-os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
+-
+-import time
+-from threading import Lock
+-from concurrent.futures import ThreadPoolExecutor, as_completed
+-
+-from django.core.management.base import BaseCommand
+-from django.db import close_old_connections
+-
+-from cars.models import Car
+-from cars.copart.browser import CopartBrowser
+-from cars.copart.service import CopartService
+-from cars.copart.exceptions import (
+-    SessionExpiredError,
+-    LotNotAvailableError,
+-    BotDetectedError,
+-)
+-from cars.copart.lock import copart_job_lock
+-
+-
+-class Command(BaseCommand):
+-    help = "Update Copart cars, including sold lots that may be re-auctioned"
+-
+-    MAX_WORKERS = 1
+-    MAX_RELOGIN_ATTEMPTS = 3
+-
+-    def worker(self, car_ids):
+-
+-        close_old_connections()
+-
+-        browser = CopartBrowser().login()
+-        service = CopartService(browser)
+-
+-        try:
+-
+-            for car_id in car_ids:
+-
+-                car = Car.objects.get(pk=car_id)
+-
+-                relogin_attempts = 0
+-
+-                while True:
+-
+-                    try:
+-
+-                        service.update_car(car)
+-                        car.save(fetch_data=False)
+-
+-                        with self.progress_lock:
+-
+-                            self.progress += 1
+-
+-                            elapsed = max(
+-                                time.time() - self.start_time,
+-                                1,
+-                            )
+-
+-                            speed = self.progress / elapsed
+-
+-                            remaining = (
+-                                self.total - self.progress
+-                            )
+-
+-                            print(
+-                                f"\rProcessed: "
+-                                f"{self.progress:,}/{self.total:,} "
+-                                f"({self.progress / self.total:.1%}) | "
+-                                f"Remaining: {remaining:,} | "
+-                                f"{speed:.2f} cars/sec",
+-                                end="",
+-                                flush=True,
+-                            )
+-
+-                        break
+-
+-                    except SessionExpiredError:
+-
+-                        relogin_attempts += 1
+-
+-                        if (
+-                            relogin_attempts
+-                            > self.MAX_RELOGIN_ATTEMPTS
+-                        ):
+-
+-                            with self.progress_lock:
+-
+-                                self.progress += 1
+-
+-                                print(
+-                                    f"\nSkipping "
+-                                    f"{car.lot_number} "
+-                                    f"(session expired)"
+-                                )
+-
+-                            break
+-
+-                        with self.progress_lock:
+-                            print(
+-                                f"\nSession expired. "
+-                                f"Re-logging "
+-                                f"({relogin_attempts}/"
+-                                f"{self.MAX_RELOGIN_ATTEMPTS})..."
+-                            )
+-
+-                        browser = browser.relogin()
+-                        service = CopartService(browser)
+-
+-                        continue
+-
+-                    except BotDetectedError:
+-
+-                        relogin_attempts += 1
+-
+-                        if (
+-                            relogin_attempts
+-                            > self.MAX_RELOGIN_ATTEMPTS
+-                        ):
+-
+-                            with self.progress_lock:
+-
+-                                self.progress += 1
+-
+-                                print(
+-                                    f"\nSkipping "
+-                                    f"{car.lot_number} "
+-                                    f"(bot detected repeatedly)"
+-                                )
+-
+-                            break
+-
+-                        with self.progress_lock:
+-                            print(
+-                                f"\nBot detected. "
+-                                f"Re-logging "
+-                                f"({relogin_attempts}/"
+-                                f"{self.MAX_RELOGIN_ATTEMPTS})..."
+-                            )
+-
+-                        browser = browser.relogin()
+-                        service = CopartService(browser)
+-
+-                        continue
+-
+-                    except LotNotAvailableError:
+-
+-                        with self.progress_lock:
+-                            self.progress += 1
+-
+-                        break
+-
+-                    except Exception as e:
+-
+-                        with self.progress_lock:
+-
+-                            self.progress += 1
+-
+-                            print(
+-                                f"\nError on "
+-                                f"{car.lot_number}: {e}"
+-                            )
+-
+-                        break
+-
+-        finally:
+-
+-            browser.close()
+-
+-    def handle(self, *args, **options):
+-
+-        # Waits rather than skips: the scrape is the job that must eventually
+-        # run, and the refreshes holding the lock are minutes at most.
+-        def announce(held_by):
+-            self.stdout.write(
+-                f"Waiting for the Copart session lock, held by {held_by}"
+-            )
+-
+-        with copart_job_lock(wait=True, on_wait=announce):
+-            self._run()
+-
+-    def _run(self):
+-
+-        car_ids = list(
+-            Car.objects.filter(
+-                auction="Copart",
+-            )
+-            .order_by("-pk")
+-            .values_list("pk", flat=True)
+-        )
+-
+-        self.total = len(car_ids)
+-
+-        if not self.total:
+-            self.stdout.write("No cars found.")
+-            return
+-
+-        self.progress = 0
+-        self.progress_lock = Lock()
+-        self.start_time = time.time()
+-
+-        self.stdout.write(
+-            f"Found {self.total:,} cars.\n"
+-            f"Starting {self.MAX_WORKERS} workers..."
+-        )
+-
+-        chunks = [
+-            car_ids[i::self.MAX_WORKERS]
+-            for i in range(self.MAX_WORKERS)
+-        ]
+-
+-        with ThreadPoolExecutor(
+-            max_workers=self.MAX_WORKERS
+-        ) as executor:
+-
+-            futures = [
+-                executor.submit(self.worker, chunk)
+-                for chunk in chunks
+-                if chunk
+-            ]
+-
+-            for future in as_completed(futures):
+-                future.result()
+-
+-        elapsed = time.time() - self.start_time
+-
+-        print()
+-
+-        self.stdout.write(
+-            self.style.SUCCESS(
+-                f"\nFinished.\n"
+-                f"Processed: {self.progress:,}\n"
+-                f"Elapsed: {elapsed:.1f} sec\n"
+-                f"Average: "
+-                f"{self.progress / max(elapsed,1):.2f} "
+-                f"cars/sec"
+-            )
+-        )
+-
+-
+-
+-# import os
+-# os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
+-
+-# import time
+-# from threading import Lock
+-# from concurrent.futures import ThreadPoolExecutor, as_completed
+-
+-# from django.core.management.base import BaseCommand
+-# from django.db import close_old_connections
+-
+-# from cars.models import Car
+-# from cars.copart.browser import CopartBrowser
+-# from cars.copart.service import (
+-#     CopartService,
+-#     SessionExpiredError,
+-#     LotNotAvailableError,
+-#     BotDetectedError
+-# )
+-
+-
+-# class Command(BaseCommand):
+-#     help = "Update Copart cars"
+-
+-#     MAX_WORKERS = 4
+-
+-#     def worker(self, car_ids):
+-
+-#         close_old_connections()
+-
+-#         browser = CopartBrowser().login()
+-#         service = CopartService(browser)
+-
+-#         try:
+-
+-#             for car_id in car_ids:
+-
+-#                 car = Car.objects.get(pk=car_id)
+-
+-#                 relogin_attempts = 0
+-
+-#                 while True:
+-
+-#                     try:
+-
+-#                         service.update_car(car)
+-#                         car.save(fetch_data=False)
+-
+-#                         with self.progress_lock:
+-
+-#                             self.progress += 1
+-
+-#                             elapsed = max(time.time() - self.start_time, 1)
+-
+-#                             speed = self.progress / elapsed
+-
+-#                             remaining = self.total - self.progress
+-
+-#                             print(
+-#                                 f"\rProcessed: {self.progress}/{self.total} "
+-#                                 f"({self.progress / self.total:.1%}) | "
+-#                                 f"Remaining: {remaining} | "
+-#                                 f"{speed:.2f} cars/sec",
+-#                                 end="",
+-#                                 flush=True,
+-#                             )
+-
+-#                         break
+-
+-#                     except SessionExpiredError:
+-
+-#                         relogin_attempts += 1
+-
+-#                         if relogin_attempts > 3:
+-
+-#                             with self.progress_lock:
+-#                                 print(
+-#                                     f"\nSkipping {car.lot_number} "
+-#                                     f"(session expired repeatedly)"
+-#                                 )
+-
+-#                             break
+-
+-#                         with self.progress_lock:
+-#                             print(
+-#                                 f"\nSession expired. Re-logging "
+-#                                 f"({relogin_attempts}/3)..."
+-#                             )
+-
+-#                         browser = browser.relogin()
+-#                         service = CopartService(browser)
+-
+-#                         continue
+-
+-#                     except LotNotAvailableError:
+-
+-#                         with self.progress_lock:
+-
+-#                             self.progress += 1
+-
+-#                         break
+-
+-#                     except Exception as e:
+-
+-#                         error = str(e)
+-
+-#                         #
+-#                         # Copart Incapsula bot detection
+-#                         #
+-#                         if (
+-#                             "_Incapsula_Resource" in error
+-#                             or "robots" in error
+-#                             or "noindex,nofollow" in error
+-#                         ):
+-
+-#                             raise BotDetectedError()
+-
+-#                         with self.progress_lock:
+-#                             print(f"\nError on {car.lot_number}: {e}")
+-
+-#                         break
+-
+-#         finally:
+-
+-#             browser.close()
+-
+-#     def handle(self, *args, **options):
+-
+-#         car_ids = list(
+-#             Car.objects.filter(
+-#                 auction="Copart",
+-#                 lotSold=False,
+-#             )
+-#             .order_by("-pk")
+-#             .values_list("pk", flat=True)
+-#         )
+-
+-#         self.total = len(car_ids)
+-
+-#         if self.total == 0:
+-#             self.stdout.write("No cars found.")
+-#             return
+-
+-#         self.progress = 0
+-#         self.progress_lock = Lock()
+-#         self.start_time = time.time()
+-
+-#         self.stdout.write(
+-#             f"Found {self.total:,} cars. Starting {self.MAX_WORKERS} workers..."
+-#         )
+-
+-#         chunks = [
+-#             car_ids[i::self.MAX_WORKERS]
+-#             for i in range(self.MAX_WORKERS)
+-#         ]
+-
+-#         with ThreadPoolExecutor(max_workers=self.MAX_WORKERS) as executor:
+-
+-#             futures = [
+-#                 executor.submit(self.worker, chunk)
+-#                 for chunk in chunks
+-#                 if chunk
+-#             ]
+-
+-#             for future in as_completed(futures):
+-#                 future.result()
+-
+-#         elapsed = time.time() - self.start_time
+-
+-#         print()
+-
+-#         self.stdout.write(
+-#             self.style.SUCCESS(
+-#                 f"Finished.\n"
+-#                 f"Processed: {self.progress:,}\n"
+-#                 f"Time: {elapsed:.1f}s\n"
+-#                 f"Average speed: {self.progress / elapsed:.2f} cars/sec"
+-#             )
+-#         )
+-
+-
+-# import os
+-
+-# os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
+-
+-# import time
+-
+-# from django.core.management.base import BaseCommand
+-
+-# from cars.models import Car
+-# from cars.copart.service import (
+-#     CopartService,
+-#     SessionExpiredError,
+-#     LotNotAvailableError,
+-# )
+-# from cars.copart.browser import CopartBrowser
+-
+-
+-
+-
+-# class Command(BaseCommand):
+-#     help = "Update Copart cars"
+-
+-#     BATCH_SIZE = 100
+-
+-#     def handle(self, *args, **options):
+-
+-#         browser = CopartBrowser().login()
+-
+-#         import asyncio
+-
+-#         try:
+-#             loop = asyncio.get_running_loop()
+-#             print("Running loop:", loop)
+-#         except RuntimeError:
+-#             print("No running loop")
+-
+-
+-#         service = CopartService(browser)
+-
+-#         last_pk = None
+-#         updated = 0
+-
+-#         self.stdout.write("Starting Copart updater...")
+-
+-#         while True:
+-
+-#             queryset = Car.objects.filter(
+-#                 auction="Copart",lotSold=False
+-#             )
+-
+-#             if last_pk is not None:
+-#                 queryset = queryset.filter(pk__lt=last_pk)
+-
+-#             cars = list(
+-#                 queryset
+-#                 .order_by("-pk")[:self.BATCH_SIZE]
+-#             )
+-
+-#             if not cars:
+-#                 break
+-
+-#             self.stdout.write(
+-#                 f"\nProcessing batch ({len(cars)} cars)..."
+-#             )
+-
+-#             for car in cars:
+-
+-#                 self.stdout.write(
+-#                     f"PK={car.pk} | {car.lot_number}"
+-#                 )
+-
+-#                 relogin_attempts = 0
+-
+-#                 while True:
+-
+-#                     try:
+-
+-#                         service.update_car(car)
+-
+-#                         car.save(fetch_data=False)
+-
+-#                         updated += 1
+-
+-#                         self.stdout.write(
+-#                             self.style.SUCCESS(
+-#                                 f"✓ Updated ({updated})"
+-#                             )
+-#                         )
+-
+-#                         break
+-
+-#                     except SessionExpiredError:
+-
+-#                         relogin_attempts += 1
+-
+-#                         if relogin_attempts > 2:
+-#                             self.stdout.write(
+-#                                 self.style.WARNING(
+-#                                     f"Skipping {car.lot_number} after 2 failed re-login attempts."
+-#                                 )
+-#                             )
+-#                             break
+-
+-#                         self.stdout.write(
+-#                             f"Session expired. Re-logging ({relogin_attempts}/2)..."
+-#                         )
+-
+-#                         browser = browser.relogin()
+-#                         service = CopartService(browser)
+-#                         continue
+-
+-
+-
+-#                     except LotNotAvailableError as e:
+-
+-#                         self.stdout.write(
+-#                             self.style.WARNING(str(e))
+-#                         )
+-
+-#                         break
+-
+-
+-
+-#                     except Exception as e:
+-
+-#                         self.stdout.write(
+-#                             self.style.ERROR(
+-#                                 f"✗ PK={car.pk}: {e}"
+-#                             )
+-#                         )
+-
+-#                         break
+-
+-
+-#                 # time.sleep(7)
+-
+-#             # Continue from the last processed PK
+-#             last_pk = cars[-1].pk
+-
+-#         self.stdout.write(
+-#             self.style.SUCCESS(
+-#                 f"\nFinished. Updated {updated} cars."
+-#             )
+-#         )
+-
+-#         browser.close()
++import os
++os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "true")
++
++import faulthandler
++import re
++import sys
++from django.db.models import Q
++import time
++from threading import Event, Lock, Thread
++from concurrent.futures import ThreadPoolExecutor, as_completed
++
++from django.core.management.base import BaseCommand, CommandError
++from django.db import close_old_connections
++
++from cars.models import Car, CopartImageRepairFailure
++from cars.copart.browser import CopartBrowser
++from cars.copart.service import CopartService
++from cars.copart.exceptions import (
++    SessionExpiredError,
++    BrowserDisconnectedError,
++    LotNotAvailableError,
++    BotDetectedError,
++)
++from cars.copart.lock import copart_job_lock
++
++
++
++class Command(BaseCommand):
++    help = "Update Copart cars, including sold lots that may be re-auctioned"
++
++    MAX_WORKERS = 2
++    # Serializes startup validation and confirmed-expiry recovery across workers.
++    SESSION_RECOVERY_LOCK = Lock()
++    MAX_CARS_PER_RUN = 100000
++    MAX_RELOGIN_ATTEMPTS = 10
++    MAX_BROWSER_RECOVERY_ATTEMPTS = 3
++    MAX_CONSECUTIVE_BOT_CHALLENGES = 30
++    PAGE_REFRESH_EVERY = 750
++
++    # A Playwright page.evaluate() can hang without ever raising a Python
++    # exception. The normal exception-based browser recovery cannot catch
++    # that case, so terminate the whole updater after a prolonged lack of
++    # completed-car progress. An uncommitted in-flight car is eligible next run.
++    STALL_TIMEOUT_SECONDS = 600
++    STALL_CHECK_INTERVAL_SECONDS = 10
++
++    def _start_stall_watchdog(self):
++        self._watchdog_stop = Event()
++        self._watchdog_last_progress = time.monotonic()
++        self._watchdog_current = "initial browser login"
++
++        def monitor():
++            while not self._watchdog_stop.wait(self.STALL_CHECK_INTERVAL_SECONDS):
++                stalled_for = time.monotonic() - self._watchdog_last_progress
++                if stalled_for < self.STALL_TIMEOUT_SECONDS:
++                    continue
++
++                print(
++                    f"\nFATAL: Copart updater made no car progress for "
++                    f"{int(stalled_for)} seconds. Current operation: "
++                    f"{self._watchdog_current}. Dumping all thread stacks "
++                    "and exiting with status 75 so the lock is released; "
++                    "rerun update_copart to resume unfinished records.",
++                    flush=True,
++                )
++                try:
++                    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
++                    sys.stderr.flush()
++                    sys.stdout.flush()
++                except Exception:
++                    pass
++
++                # A worker blocked inside Playwright's sync bridge cannot be
++                # safely cancelled from another Python thread. Exit the whole
++                # process; OS cleanup releases both advisory lock descriptors.
++                os._exit(75)
++
++        self._watchdog_thread = Thread(
++            target=monitor,
++            name="copart-stall-watchdog",
++            daemon=True,
++        )
++        self._watchdog_thread.start()
++
++    def _mark_watchdog_car(self, car_id, lot_number=None):
++        self._watchdog_current = (
++            f"car_id={car_id}, lot={lot_number}"
++            if lot_number else f"car_id={car_id}"
++        )
++        self._watchdog_last_progress = time.monotonic()
++
++    @staticmethod
++    def _process_media_without_lot_details(service, car):
++        """Repair missing images and discover video without fetching lot details/VIN."""
++        import re
++        from datetime import timedelta
++        from django.utils import timezone
++        from django.db.models import Case, F, Q, Value, When
++        from cars.video_utils import (
++            VIDEO_RECHECK_INTERVAL,
++            discover_video_for_car,
++            extract_copart_video_url,
++        )
++        from cars.copart.mapper import CopartMapper
++
++        # Recheck the four-day window and retry timestamp immediately before
++        # making a network request; the queue may have been built earlier.
++        now = timezone.now()
++        sale_date = car.unified_auction_date
++        if (
++            car.lotSold is not False
++            or sale_date is None
++            or not (now < sale_date <= now + timedelta(days=4))
++        ):
++            return "ineligible_or_outside_four_day_window", 0
++
++        if (
++            car.video_checked_at
++            and car.video_checked_at >= now - VIDEO_RECHECK_INTERVAL
++        ):
++            return "retry_not_due", 0
++
++        match = re.search(r"/lot/(\d+)", str(car.lot_number or ""))
++        if not match:
++            return "invalid_lot_identifier", 0
++
++        lot = match.group(1)
++
++        # The same Copart media response contains the complete image list and
++        # any engine-video metadata. Map image slots too; the previous
++        # media-only path extracted video but never persisted these images.
++        image_fields = [
++            f"{kind}{index}"
++            for index in range(1, 17)
++            for kind in ("imageL", "imageH")
++        ]
++        originally_missing = {
++            field for field in image_fields if not getattr(car, field, None)
++        }
++
++        from cars.copart.exceptions import ImageEndpointUnavailableError
++        try:
++            images = service.api.get_lot_images(lot)
++        except ImageEndpointUnavailableError:
++            # Do not update video_checked_at on a challenged/paused endpoint.
++            # The record remains eligible for a later media retry.
++            return "media_deferred_image_endpoint", 0
++
++        CopartMapper.update_images(car, images)
++
++        # Persist only fields that were missing in our snapshot, and use CASE
++        # so a concurrent repair cannot have its non-empty URL overwritten.
++        image_updates = {}
++        for field in originally_missing:
++            value = getattr(car, field, None)
++            if not value:
++                continue
++            model_field = Car._meta.get_field(field)
++            empty_condition = (
++                Q(**{f"{field}__isnull": True}) | Q(**{field: ""})
++            )
++            image_updates[field] = Case(
++                When(empty_condition, then=Value(value)),
++                default=F(field),
++                output_field=model_field,
++            )
++
++        if image_updates:
++            Car.objects.filter(pk=car.pk, auction="Copart").update(
++                **image_updates
++            )
++
++        # Existing videos still need the image repair. Record this successful
++        # media inspection so a still-empty slot is not fetched every run.
++        if car.video_url:
++            Car.objects.filter(
++                pk=car.pk,
++                auction="Copart",
++                lotSold=False,
++                unified_auction_date__gt=now,
++                unified_auction_date__lte=now + timedelta(days=4),
++            ).update(video_checked_at=now)
++            return "already_has_video", len(image_updates)
++
++        candidate = extract_copart_video_url(images, lot)
++        video_result = discover_video_for_car(
++            car,
++            copart_candidate=candidate,
++            copart_media_checked=True,
++        )
++        return video_result, len(image_updates)
++
++    @staticmethod
++    def _defer_unavailable_lot(car_id):
++        """Defer lots whose valid response contains no lotDetails."""
++        from datetime import timedelta
++        from django.utils import timezone
++
++        now = timezone.now()
++        reason = "No lotDetails returned; lot may be unavailable"
++
++        state, _ = CopartImageRepairFailure.objects.get_or_create(
++            car_id=car_id,
++            defaults={
++                "attempts": 0,
++                "next_retry_at": now,
++                "last_attempt_at": now,
++                "last_error": "",
++            },
++        )
++
++        state.attempts += 1
++        state.last_attempt_at = now
++        state.next_retry_at = now + timedelta(days=7)
++        state.last_error = reason
++        state.save(update_fields=[
++            "attempts",
++            "last_attempt_at",
++            "next_retry_at",
++            "last_error",
++        ])
++
++    def _open_copart_browser(self):
++        """Restore a validated saved session, or log in for first use/expiry.
++
++        The lock ensures that only one worker performs first-use login or
++        confirmed-expiry login. A second worker loads the state saved by the
++        first worker instead of submitting the credentials again.
++        """
++        with self.SESSION_RECOVERY_LOCK:
++            if self.abort_reason:
++                raise RuntimeError(
++                    f"Copart startup already aborted: {self.abort_reason}"
++                )
++
++            browser = CopartBrowser()
++            if browser.has_saved_state():
++                try:
++                    return browser.restore_session()
++                except SessionExpiredError:
++                    # Credential login is allowed only after the fresh saved
++                    # context failed the authenticated buyerNumber check.
++                    browser.close()
++                    browser = CopartBrowser()
++                except Exception as exc:
++                    browser.close()
++                    self.prevent_restart_on_exit = True
++                    self.abort_reason = (
++                        "Could not validate saved Copart browser state: "
++                        f"{type(exc).__name__}: {exc}"
++                    )
++                    raise
++
++            try:
++                browser = browser.login()
++                if not browser.has_saved_state():
++                    raise RuntimeError(
++                        "Copart login succeeded but no reusable browser state was saved"
++                    )
++                return browser
++            except Exception as exc:
++                browser.close()
++                self.prevent_restart_on_exit = True
++                self.abort_reason = (
++                    "Copart initial/session-refresh login failed: "
++                    f"{type(exc).__name__}: {exc}"
++                )
++                raise
++
++    def _recover_copart_browser(self, old_browser):
++        """Reopen from saved state; re-login only after buyerNumber confirms expiry.
++
++        All workers enter this method under one lock. A worker waiting behind
++        a successful re-login therefore validates the newly saved state and
++        does not submit the credentials a second time.
++        """
++        with self.SESSION_RECOVERY_LOCK:
++            if self.abort_reason:
++                raise RuntimeError(
++                    f"Copart recovery stopped because updater is aborting: {self.abort_reason}"
++                )
++
++            try:
++                if old_browser is not None:
++                    old_browser.close()
++            except Exception:
++                pass
++
++            replacement = CopartBrowser()
++            if not replacement.has_saved_state():
++                raise BrowserDisconnectedError(
++                    "Saved Copart browser state is missing during recovery; "
++                    "refusing to interpret a browser disconnect as login expiry"
++                )
++
++            try:
++                return replacement.restore_session()
++            except SessionExpiredError:
++                # The newly opened saved context also lacked buyerNumber.
++                # This is the explicit authentication-expiry confirmation.
++                replacement.close()
++                replacement = CopartBrowser()
++                try:
++                    replacement = replacement.login()
++                    if not replacement.has_saved_state():
++                        raise RuntimeError(
++                            "Copart re-login succeeded but reusable browser state was not saved"
++                        )
++                    return replacement
++                except Exception as exc:
++                    replacement.close()
++                    self.prevent_restart_on_exit = True
++                    self.abort_reason = (
++                        "Copart re-login after confirmed session expiry failed: "
++                        f"{type(exc).__name__}: {exc}"
++                    )
++                    raise
++            except Exception as exc:
++                replacement.close()
++                self.prevent_restart_on_exit = True
++                self.abort_reason = (
++                    "Could not restore saved Copart browser state during recovery: "
++                    f"{type(exc).__name__}: {exc}"
++                )
++                raise
++
++    def worker(self, car_ids):
++
++        close_old_connections()
++
++        browser = None
++
++        try:
++            browser = self._open_copart_browser()
++        except BotDetectedError as exc:
++            self.prevent_restart_on_exit = True
++            self.abort_reason = (
++                f"Copart initial login blocked by bot challenge: {exc}"
++            )
++            with self.progress_lock:
++                print(f"\\n{self.abort_reason}. Stopping updater.")
++            return
++        except Exception as exc:
++            self.prevent_restart_on_exit = True
++            self.abort_reason = (
++                f"Copart initial login failed after retries: "
++                f"{type(exc).__name__}: {exc}"
++            )
++            with self.progress_lock:
++                print(
++                    f"\\n{self.abort_reason}. "
++                    "Stopping updater."
++                )
++            return
++
++        service = CopartService(browser)
++        consecutive_bot_challenges = 0
++        cars_since_page_refresh = 0
++
++        try:
++
++            for car_id in car_ids:
++
++                # Another worker may have reached the challenge-stop threshold.
++                # Do not start another lot after the current request completes.
++                if self._abort_event.is_set():
++                    break
++
++                # A fresh page every 750 processed records prevents a single
++                # Chromium renderer from accumulating state across a multi-hour
++                # 60k run. The browser context (and cookies) are preserved.
++                if cars_since_page_refresh >= self.PAGE_REFRESH_EVERY:
++                    with self.progress_lock:
++                        print(
++                            f"\nRefreshing Copart page after "
++                            f"{cars_since_page_refresh} cars (same login context)..."
++                        )
++                    try:
++                        with self.SESSION_RECOVERY_LOCK:
++                            browser.refresh_page()
++                            # Persist refreshed state under the recovery lock.
++                            browser.store_session()
++                    except BotDetectedError as exc:
++                        self.prevent_restart_on_exit = True
++                        self.abort_reason = (
++                            f"Copart bot challenge during scheduled page refresh: {exc}"
++                        )
++                        with self.progress_lock:
++                            print(f"\n{self.abort_reason}. Stopping updater.")
++                        return
++                    except Exception as refresh_exc:
++                        with self.progress_lock:
++                            print(
++                                f"\nCopart page refresh failed: "
++                                f"{type(refresh_exc).__name__}: {refresh_exc}. "
++                                "Recreating authenticated browser..."
++                            )
++                        try:
++                            browser = self._recover_copart_browser(browser)
++                        except Exception as relogin_exc:
++                            self.prevent_restart_on_exit = True
++                            self.abort_reason = (
++                                "Copart browser recovery failed during scheduled "
++                                f"page refresh: {type(relogin_exc).__name__}: {relogin_exc}"
++                            )
++                            with self.progress_lock:
++                                print(f"\n{self.abort_reason}. Stopping updater.")
++                            return
++                    service = CopartService(browser)
++                    cars_since_page_refresh = 0
++
++                car = Car.objects.get(pk=car_id)
++                self._mark_watchdog_car(car_id, car.lot_number)
++
++                relogin_attempts = 0
++                browser_recovery_attempts = 0
++
++                while True:
++
++                    # Do not begin/retry a lot after another worker requests a stop.
++                    # Any request already in flight is allowed to finish safely.
++                    if self._abort_event.is_set():
++                        break
++
++                    try:
++
++                        original_lot_number = car.lot_number
++
++                        if car_id in self.media_priority_ids:
++                            # Upcoming lots can expose masked VINs. For this queue,
++                            # request only the authenticated media endpoint; do not
++                            # call service.update_car() / get_lot_details().
++                            video_result, image_fields_filled = self._process_media_without_lot_details(
++                                service,
++                                car,
++                            )
++
++                            if image_fields_filled:
++                                with self.progress_lock:
++                                    print(
++                                        f"IMAGES FILLED | Copart car={car.pk} "
++                                        f"lot={original_lot_number} "
++                                        f"fields={image_fields_filled} (media-only)"
++                                    )
++
++                            if video_result == "video_saved":
++                                with self.progress_lock:
++                                    print(
++                                        f"VIDEO SAVED | Copart car={car.pk} "
++                                        f"lot={original_lot_number} (media-only)"
++                                    )
++                            elif video_result == "not_found":
++                                with self.progress_lock:
++                                    print(
++                                        f"VIDEO CHECKED | Copart car={car.pk} "
++                                        f"lot={original_lot_number} (no approved MP4)"
++                                    )
++
++                        else:
++                            service.update_car(car)
++
++                            # Avoid changing this record's unique lot key
++                            # to a URL already owned by another Copart row.
++                            if car.lot_number != original_lot_number:
++                                mapped_lot_number = car.lot_number
++                                duplicate = Car.objects.filter(
++                                    auction=car.auction,
++                                    lot_number=mapped_lot_number,
++                                ).exclude(pk=car.pk).exists()
++
++                                if duplicate:
++                                    with self.progress_lock:
++                                        print()
++                                        print(
++                                            f"Lot-number collision for pk={car.pk}: "
++                                            f"{mapped_lot_number!r} already exists; "
++                                            f"keeping {original_lot_number!r}"
++                                        )
++                                    car.lot_number = original_lot_number
++
++                            car.save(fetch_data=False)
++
++                            # Discover an approved video only when the shared
++                            # image/media endpoint was successfully checked.
++                            # Never interpret a circuit-breaker skip as a check.
++                            if getattr(car, "_copart_video_media_checked", False):
++                                try:
++                                    from cars.video_utils import discover_video_for_car
++
++                                    video_result = discover_video_for_car(
++                                        car,
++                                        copart_candidate=getattr(
++                                            car, "_copart_video_candidate", None
++                                        ),
++                                        copart_media_checked=True,
++                                    )
++
++                                    if video_result == "video_saved":
++                                        with self.progress_lock:
++                                            print(
++                                                f"VIDEO SAVED | Copart car={car.pk} "
++                                                f"lot={original_lot_number}"
++                                            )
++
++                                except Exception as exc:
++                                    with self.progress_lock:
++                                        print(
++                                            f"WARNING: Copart video discovery failed "
++                                            f"for car={car.pk}: {exc}"
++                                        )
++
++                        consecutive_bot_challenges = 0
++
++                        with self.progress_lock:
++
++                            self.progress += 1
++
++                            elapsed = max(
++                                time.time() - self.start_time,
++                                1,
++                            )
++
++                            speed = self.progress / elapsed
++
++                            remaining = (
++                                self.total - self.progress
++                            )
++
++                            print(
++                                f"\rProcessed: "
++                                f"{self.progress:,}/{self.total:,} "
++                                f"({self.progress / self.total:.1%}) | "
++                                f"Remaining: {remaining:,} | "
++                                f"{speed:.2f} cars/sec",
++                                end="",
++                                flush=True,
++                            )
++
++                        break
++
++                    except BrowserDisconnectedError as exc:
++                        browser_recovery_attempts += 1
++                        if browser_recovery_attempts > self.MAX_BROWSER_RECOVERY_ATTEMPTS:
++                            self.prevent_restart_on_exit = True
++                            self.abort_reason = (
++                                f"Copart browser repeatedly disconnected while processing "
++                                f"{car.lot_number}; recovery attempts exceeded "
++                                f"{self.MAX_BROWSER_RECOVERY_ATTEMPTS}. Last error: {exc}"
++                            )
++                            with self.progress_lock:
++                                print(f"\n{self.abort_reason}. Stopping updater.")
++                            return
++
++                        with self.progress_lock:
++                            print(
++                                f"\nCopart browser/driver disconnected while processing "
++                                f"{car.lot_number}. Reopening browser and retrying the "
++                                f"same car ({browser_recovery_attempts}/"
++                                f"{self.MAX_BROWSER_RECOVERY_ATTEMPTS})..."
++                            )
++                        try:
++                            browser = self._recover_copart_browser(browser)
++                        except Exception as relogin_exc:
++                            self.prevent_restart_on_exit = True
++                            self.abort_reason = (
++                                f"Copart browser recovery/login failed for "
++                                f"{car.lot_number}: "
++                                f"{type(relogin_exc).__name__}: {relogin_exc}"
++                            )
++                            with self.progress_lock:
++                                print(f"\n{self.abort_reason}. Stopping updater.")
++                            return
++                        service = CopartService(browser)
++                        continue
++
++                    except SessionExpiredError:
++
++                        relogin_attempts += 1
++
++                        if (
++                            relogin_attempts
++                            > self.MAX_RELOGIN_ATTEMPTS
++                        ):
++
++                            with self.progress_lock:
++
++                                self.progress += 1
++
++                                print(
++                                    f"\nSkipping "
++                                    f"{car.lot_number} "
++                                    f"(session expired)"
++                                )
++
++                            break
++
++                        with self.progress_lock:
++                            print(
++                                f"\nSession expired. "
++                                f"Re-logging "
++                                f"({relogin_attempts}/"
++                                f"{self.MAX_RELOGIN_ATTEMPTS})..."
++                            )
++
++                        try:
++                            browser = self._recover_copart_browser(browser)
++                        except Exception as exc:
++                            self.prevent_restart_on_exit = True
++                            message = (
++                                f"Copart re-login failed while processing "
++                                f"{car.lot_number}: "
++                                f"{type(exc).__name__}: {exc}"
++                            )
++                            with self.progress_lock:
++                                self.abort_reason = message
++                                print(f"\n{message}. Stopping updater.")
++                            return
++                        service = CopartService(browser)
++
++                        continue
++
++                    except BotDetectedError as exc:
++
++                        consecutive_bot_challenges += 1
++
++                        with self.progress_lock:
++                            self.progress += 1
++                            print(
++                                f"\\nSKIPPING challenged Copart lot "
++                                f"{car.lot_number} "
++                                f"(consecutive challenges: "
++                                f"{consecutive_bot_challenges}/"
++                                f"{self.MAX_CONSECUTIVE_BOT_CHALLENGES}). "
++                                f"Reason: {exc}"
++                            )
++
++                        if (
++                            consecutive_bot_challenges
++                            >= self.MAX_CONSECUTIVE_BOT_CHALLENGES
++                        ):
++                            self.prevent_restart_on_exit = True
++                            message = (
++                                f"Stopped after "
++                                f"{consecutive_bot_challenges} consecutive "
++                                f"Copart bot challenges. "
++                                f"Last lot: {car.lot_number}."
++                            )
++                            with self.progress_lock:
++                                self.abort_reason = message
++                                self._abort_event.set()
++                                print(f"\\n{message}")
++                            return
++
++                        # Keep the successful login session and try the next lot.
++                        break
++
++                    except LotNotAvailableError:
++                        try:
++                            self._defer_unavailable_lot(car.pk)
++                        except Exception as defer_exc:
++                            with self.progress_lock:
++                                print(
++                                    f"\\nWARNING: Could not defer unavailable "
++                                    f"lot {car.lot_number}: "
++                                    f"{type(defer_exc).__name__}: {defer_exc}"
++                                )
++
++                        with self.progress_lock:
++                            self.progress += 1
++
++                        break
++
++                    except Exception as e:
++
++                        with self.progress_lock:
++
++                            self.progress += 1
++
++                            print(
++                                f"\nError on "
++                                f"{car.lot_number}: {e}"
++                            )
++
++                        break
++
++                cars_since_page_refresh += 1
++
++        finally:
++
++            browser.close()
++
++    def add_arguments(self, parser):
++        parser.add_argument(
++            "--limit",
++            type=int,
++            default=None,
++            help="Maximum cars to process in this run (absolute cap: 100000).",
++        )
++        parser.add_argument(
++            "--lot",
++            dest="lots",
++            action="append",
++            default=None,
++            metavar="LOT_NUMBER",
++            help="Process this exact non-future Copart lot number; may be repeated.",
++        )
++
++    def handle(self, *args, **options):
++
++        # Waits rather than skips: the scrape is the job that must eventually
++        # run, and the refreshes holding the lock are minutes at most.
++        def announce(held_by):
++            self.stdout.write(
++                f"Waiting for the Copart session lock, held by {held_by}"
++            )
++
++        with copart_job_lock(wait=True, on_wait=announce):
++            self._run(limit=options.get('limit'), lots=options.get('lots'))
++
++
++    def _run(self, limit=None, lots=None):
++        from datetime import timedelta
++        from django.utils import timezone
++        from cars.video_utils import VIDEO_RECHECK_INTERVAL
++
++        # Keep the default production cap; CLI limits can only reduce it.
++        if limit is not None and limit < 1:
++            raise CommandError("--limit must be at least 1.")
++
++        run_limit = min(
++            limit if limit is not None else self.MAX_CARS_PER_RUN,
++            self.MAX_CARS_PER_RUN,
++        )
++
++        lots = lots or []
++        for lot in lots:
++            if not lot.isdigit():
++                raise CommandError(
++                    f"Invalid Copart lot number {lot!r}; use digits only."
++                )
++
++        now = timezone.now()
++        recent_cutoff = now - timedelta(days=7)
++        refresh_cutoff = now - timedelta(hours=1)
++
++        car_ids = []
++        seen = set()
++        media_priority_ids = set()
++        priority_counts = {}
++
++        def add_priority(name, queryset, limit=None, media_only=False):
++            """Add unique cars in priority order, respecting the run limit."""
++            added = 0
++
++            for car_id in queryset.values_list("pk", flat=True).iterator(
++                chunk_size=2000
++            ):
++                if len(car_ids) >= run_limit:
++                    break
++                if car_id in seen:
++                    continue
++
++                seen.add(car_id)
++                car_ids.append(car_id)
++                if media_only:
++                    media_priority_ids.add(car_id)
++                added += 1
++
++                if len(car_ids) >= run_limit:
++                    break
++                if limit is not None and added >= limit:
++                    break
++
++            priority_counts[name] = added
++            return len(car_ids) < run_limit
++
++        if lots:
++            for lot in lots:
++                matches = Car.objects.filter(
++                    auction="Copart",
++                    lot_number__regex=rf"/lot/{lot}/?$",
++                ).filter(
++                    Q(unified_auction_date__isnull=True)
++                    | Q(unified_auction_date__lte=now)
++                ).order_by("pk").values_list("pk", flat=True)
++
++                for car_id in matches:
++                    if car_id not in seen:
++                        seen.add(car_id)
++                        car_ids.append(car_id)
++
++                    if len(car_ids) >= run_limit:
++                        break
++
++                if len(car_ids) >= run_limit:
++                    break
++
++            priority_counts["Explicit lot selection"] = len(car_ids)
++
++            if not car_ids:
++                raise CommandError(
++                    "No eligible non-future Copart record matched the supplied lot number(s). "
++                    "Future-dated lots are excluded from normal lot updates."
++                )
++
++        else:
++            deferred_unavailable_ids = (
++                CopartImageRepairFailure.objects.filter(
++                    next_retry_at__gt=now,
++                    last_error__icontains="No lotDetails returned",
++                ).values_list("car_id", flat=True)
++            )
++
++            base = Car.objects.filter(
++                auction="Copart",
++                updated_at__lte=refresh_cutoff,
++            ).filter(
++                Q(unified_auction_date__isnull=True)
++                | Q(unified_auction_date__lte=now)
++            ).exclude(pk__in=deferred_unavailable_ids)
++
++            video_retry_cutoff = now - VIDEO_RECHECK_INTERVAL
++            video_window_end = now + timedelta(days=4)
++            has_missing_second_image = (
++                Q(imageL2__isnull=True)
++                | Q(imageL2="")
++                | Q(imageH2__isnull=True)
++                | Q(imageH2="")
++            )
++            has_missing_video = Q(video_url__isnull=True) | Q(video_url="")
++
++            upcoming_media_due = (
++                Car.objects.filter(
++                    auction="Copart",
++                    lotSold=False,
++                    unified_auction_date__gt=now,
++                    unified_auction_date__lte=video_window_end,
++                )
++                .filter(has_missing_video | has_missing_second_image)
++                .filter(
++                    Q(video_checked_at__isnull=True)
++                    | Q(video_checked_at__lte=video_retry_cutoff)
++                )
++                .exclude(pk__in=deferred_unavailable_ids)
++                .order_by("unified_auction_date", "updated_at", "pk")
++            )
++
++            # Reserve 5% for media-only checks to limit extra Copart traffic;
++            # split the rest evenly across image repair, recent sales, and
++            # ordinary unsold refreshes.
++            video_bucket_quota = max(1, run_limit // 20)
++            bucket_quota = max(1, (run_limit - video_bucket_quota) // 3)
++
++            has_missing_priority_image = (
++                Q(imageL2__isnull=True)
++                | Q(imageL2="")
++                | Q(imageH2__isnull=True)
++                | Q(imageH2="")
++            )
++
++            missing_sale_price = (
++                Q(last_sale_price__isnull=True)
++                | Q(last_sale_price__lte=0)
++            )
++
++            recent_sold = base.filter(
++                lotSold=True,
++                updated_at__gte=recent_cutoff,
++            )
++
++            missing_images = base.filter(
++                has_missing_priority_image
++            ).order_by("lotSold", "updated_at", "pk")
++
++            unsold_due = base.filter(
++                lotSold=False
++            ).order_by("updated_at", "pk")
++
++            # First allocation: upcoming unsold records needing a video check.
++            # Only the next four days are considered; worker uses media-only mode (images and video).
++            add_priority(
++                "Upcoming unsold cars needing video/image repair (next 4 days; media-only)",
++                upcoming_media_due,
++                limit=video_bucket_quota,
++                media_only=True,
++            )
++
++            # Second allocation: missing primary images, unsold cars first.
++            add_priority(
++                "Missing primary images (unsold first)",
++                missing_images,
++                limit=bucket_quota,
++            )
++
++            # Third allocation: recent sold cars needing a sale-price update.
++            sold_start = len(car_ids)
++
++            add_priority(
++                "Recently sold, missing sale price",
++                recent_sold.filter(missing_sale_price).order_by(
++                    "updated_at", "pk"
++                ),
++                limit=bucket_quota,
++            )
++
++            sold_used = len(car_ids) - sold_start
++            sold_remaining = max(0, bucket_quota - sold_used)
++
++            if sold_remaining and len(car_ids) < run_limit:
++                add_priority(
++                    "Recently sold, other price refreshes",
++                    recent_sold.order_by("updated_at", "pk"),
++                    limit=sold_remaining,
++                )
++
++            # Fourth allocation: non-future unsold cars that may have just sold.
++            add_priority(
++                "Unsold cars due for refresh",
++                unsold_due,
++                limit=bucket_quota,
++            )
++
++            # Share unused capacity between image repair and recent sold updates.
++            remaining = run_limit - len(car_ids)
++            if remaining > 0:
++                add_priority(
++                    "Additional missing-image repairs",
++                    missing_images,
++                    limit=(remaining + 1) // 2,
++                )
++
++            remaining = run_limit - len(car_ids)
++            if remaining > 0:
++                add_priority(
++                    "Additional recently sold refreshes",
++                    recent_sold.order_by("updated_at", "pk"),
++                    limit=remaining,
++                )
++
++            remaining = run_limit - len(car_ids)
++            if remaining > 0:
++                add_priority(
++                    "Remaining missing-image repairs",
++                    missing_images,
++                    limit=remaining,
++                )
++
++            remaining = run_limit - len(car_ids)
++            if remaining > 0:
++                add_priority(
++                    "Remaining unsold refreshes",
++                    unsold_due,
++                    limit=remaining,
++                )
++
++            remaining = run_limit - len(car_ids)
++            if remaining > 0:
++                add_priority(
++                    "Additional upcoming media repairs (next 4 days; media-only)",
++                    upcoming_media_due,
++                    limit=remaining,
++                    media_only=True,
++                )
++
++            remaining = run_limit - len(car_ids)
++            if remaining > 0:
++                add_priority(
++                    "Other eligible non-future Copart cars",
++                    base.order_by("updated_at", "pk"),
++                    limit=remaining,
++                )
++
++        # The worker uses this set to avoid the full lot-details/VIN request for
++        # the upcoming-media priority while retaining the normal update path.
++        self.media_priority_ids = media_priority_ids
++        self.total = len(car_ids)
++
++        if not self.total:
++            self.stdout.write("No cars found.")
++            return
++
++        self.progress = 0
++        self.progress_lock = Lock()
++        self.abort_reason = None
++        # Shared worker stop: peers finish only requests already in flight.
++        self._abort_event = Event()
++        self.prevent_restart_on_exit = False
++        self.start_time = time.time()
++        self._start_stall_watchdog()
++
++        self.stdout.write(
++            f"Selected {self.total:,} cars for this run "
++            f"(maximum {run_limit:,})."
++        )
++
++        for name, count in priority_counts.items():
++            self.stdout.write(f"  {name}: {count:,}")
++
++        self.stdout.write(
++            f"Starting {self.MAX_WORKERS} worker(s)..."
++        )
++
++        chunks = [
++            car_ids[i::self.MAX_WORKERS]
++            for i in range(self.MAX_WORKERS)
++        ]
++
++        with ThreadPoolExecutor(
++            max_workers=self.MAX_WORKERS
++        ) as executor:
++            futures = [
++                executor.submit(self.worker, chunk)
++                for chunk in chunks
++                if chunk
++            ]
++
++            for future in as_completed(futures):
++                future.result()
++
++        if self.abort_reason:
++            if self.prevent_restart_on_exit:
++                self.stderr.write(
++                    self.style.ERROR(
++                        f"{self.abort_reason} "
++                        "Exiting with status 75 to prevent automatic restart."
++                    )
++                )
++                raise SystemExit(75)
++
++            raise CommandError(self.abort_reason)
++
++        elapsed = time.time() - self.start_time
++
++        print()
++
++        self.stdout.write(
++            self.style.SUCCESS(
++                f"\nFinished.\n"
++                f"Processed: {self.progress:,}/{self.total:,}\n"
++                f"Elapsed: {elapsed:.1f} sec\n"
++                f"Average: "
++                f"{self.progress / max(elapsed, 1):.2f} cars/sec"
++            )
++        )
+diff --git a/cars/tests_copart_price_refresh.py b/cars/tests_copart_price_refresh.py
+index 4576140b..244348a6 100644
+--- a/cars/tests_copart_price_refresh.py
++++ b/cars/tests_copart_price_refresh.py
+@@ -10,8 +10,14 @@ from django.core.management import call_command
+ from django.test import TestCase
+ from django.utils import timezone
+ 
+-from cars.copart.exceptions import LotNotAvailableError, SessionExpiredError
++from cars.copart.exceptions import (
++    BotDetectedError,
++    DynamicEndpointUnavailableError,
++    LotNotAvailableError,
++    SessionExpiredError,
++)
+ from cars.copart.lock import CopartJobRunning, copart_job_lock
++from cars.copart.api import CopartAPI
+ from cars.copart.service import CopartService
+ from cars.management.commands import refresh_copart_prices as command
+ from cars.management.commands.refresh_copart_prices import Command
+@@ -30,6 +36,11 @@ class _FakeAPI:
+     def get_lot_details(self, lot):
+         return self.solr
+ 
++    def check_session(self):
++        if self.solr.get("returnCode") != 1:
++            raise SessionExpiredError("Fake Copart session expired")
++        return True
++
+     def get_lot_dynamic(self, lot):
+         self.dynamic_calls += 1
+         if self.dynamic_error:
+@@ -78,6 +89,35 @@ def _dynamic(**overrides):
+     return block
+ 
+ 
++class DynamicEndpointAPITests(TestCase):
++    def test_dynamic_request_challenge_becomes_optional_failure(self):
++        api = CopartAPI.__new__(CopartAPI)
++
++        with mock.patch.object(api, "_begin_dynamic_request", return_value=False), \
++                mock.patch.object(
++                    api, "_fetch", side_effect=BotDetectedError("challenge")
++                ), \
++                mock.patch.object(
++                    api, "_trip_dynamic_circuit", return_value=900
++                ) as trip:
++            with self.assertRaises(DynamicEndpointUnavailableError):
++                api.get_lot_dynamic("62591606")
++
++        trip.assert_called_once_with()
++
++    def test_contactinfo_challenge_still_propagates(self):
++        api = CopartAPI.__new__(CopartAPI)
++
++        with mock.patch.object(api, "_begin_dynamic_request", return_value=False), \
++                mock.patch.object(api, "_fetch", return_value={"returnCode": 0}), \
++                mock.patch.object(
++                    api, "check_session",
++                    side_effect=BotDetectedError("contactinfo challenge"),
++                ):
++            with self.assertRaises(BotDetectedError):
++                api.get_lot_dynamic("62591606")
++
++
+ class _CarMixin:
+     def _car(self, **kwargs):
+         defaults = dict(
+@@ -133,6 +173,19 @@ class RefreshPricesTests(_CarMixin, TestCase):
+         self.assertEqual(car.currentBid, '350')
+         self.assertEqual(car.saleStatus, 'MINIMUM_BID')
+ 
++    def test_embedded_block_is_kept_when_dynamic_endpoint_is_challenged(self):
++        car = self._car(hb=350)
++        service = _service(
++            _solr(),
++            dynamic_error=DynamicEndpointUnavailableError("dynamic challenged"),
++        )
++
++        service.refresh_prices(car)
++
++        car.refresh_from_db()
++        self.assertEqual(car.currentBid, "350")
++        self.assertEqual(car.saleStatus, "MINIMUM_BID")
++
+     def test_unexpected_return_code_is_a_session_problem(self):
+         car = self._car()
+         service = _service({"returnCode": 0})
+@@ -312,7 +365,7 @@ class LotSelectionTests(_CarMixin, TestCase):
+         self._car(vin='OTHERVIN00000001', slug='other',
+                   lot_number='https://www.copart.com/lot/99999999')
+ 
+-        picked = Command()._select(self._options(lot=['62591606']))
++        picked = Command()._select_queryset(self._options(lot=['62591606']))
+ 
+         self.assertEqual([c.pk for c in picked], [car.pk])
+ 
+@@ -322,7 +375,7 @@ class LotSelectionTests(_CarMixin, TestCase):
+         self._car(vin='OTHERVIN00000001', slug='other',
+                   lot_number='https://www.copart.com/lot/99999999')
+ 
+-        picked = Command()._select(self._options())
++        picked = Command()._select_queryset(self._options())
+ 
+         self.assertEqual([c.pk for c in picked], [viewed.pk])
+ 
+@@ -342,14 +395,14 @@ class LotSelectionTests(_CarMixin, TestCase):
+         for car in (fresh, sold_recent, sold_old):
+             CarView.objects.create(car=car)
+ 
+-        picked = Command()._select(self._options())
++        picked = Command()._select_queryset(self._options())
+ 
+         self.assertEqual([c.pk for c in picked], [sold_old.pk])
+ 
+     def test_viewed_days_zero_considers_every_lot(self):
+         car = self._car()
+ 
+-        picked = Command()._select(self._options(viewed_days=0))
++        picked = Command()._select_queryset(self._options(viewed_days=0))
+ 
+         self.assertEqual([c.pk for c in picked], [car.pk])
+ 
+@@ -358,7 +411,7 @@ class LotSelectionTests(_CarMixin, TestCase):
+         self._car(vin='SOLDVIN000000003', slug='sold', lotSold=True,
+                   lot_number='https://www.copart.com/lot/33333333')
+ 
+-        picked = Command()._select(
++        picked = Command()._select_queryset(
+             self._options(viewed_days=0, unsold_only=True)
+         )
+ 
+@@ -370,7 +423,7 @@ class LotSelectionTests(_CarMixin, TestCase):
+             detailsRefreshedAt=timezone.now() - timedelta(days=1),
+         )
+ 
+-        picked = Command()._select(
++        picked = Command()._select_queryset(
+             self._options(viewed_days=0)
+         )
+ 
+@@ -385,7 +438,7 @@ class LotSelectionTests(_CarMixin, TestCase):
+         self._car(vin='NODATEVIN0000001', slug='no-date',
+                   lot_number='https://www.copart.com/lot/55555555')
+ 
+-        picked = Command()._select(
++        picked = Command()._select_queryset(
+             self._options(viewed_days=0, auction_within=2)
+         )
+ 
+@@ -398,7 +451,7 @@ class LotSelectionTests(_CarMixin, TestCase):
+                   lot_number='https://www.copart.com/lot/66666666',
+                   ad=now + timedelta(hours=20))
+ 
+-        picked = Command()._select(
++        picked = Command()._select_queryset(
+             self._options(viewed_days=0, auction_within_hours=6)
+         )
+ 
