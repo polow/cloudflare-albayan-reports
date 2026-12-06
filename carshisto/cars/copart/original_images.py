@@ -86,7 +86,7 @@ def probe_original_image(url):
 
             if (
                 content_type.startswith("image/")
-                and first_bytes.startswith(b"\\xff\\xd8\\xff")
+                and first_bytes.startswith(b"\xff\xd8\xff")
             ):
                 return "available"
 
