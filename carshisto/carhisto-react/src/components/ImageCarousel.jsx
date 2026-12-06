@@ -17,6 +17,10 @@ const buildImageSlides = (car) => (
   Array.from({ length: MAX_IMAGES }, (_, index) => {
     const lowUrl = cleanImageUrl(car?.[`imageL${index + 1}`]);
     const highUrl = cleanImageUrl(car?.[`imageH${index + 1}`]);
+    const isCopart = String(car?.auction || '').toLowerCase() === 'copart';
+    const originalUrl = isCopart
+      ? cleanImageUrl(car?.[`imageO${index + 1}`])
+      : '';
 
     if (!lowUrl && !highUrl) return null;
 
@@ -28,6 +32,7 @@ const buildImageSlides = (car) => (
       key: `image-${index + 1}-${previewUrl}-${highUrl}`,
       slot: index + 1,
       previewUrl,
+      originalUrl,
       // If the preview fails, try the high-quality URL once.
       fallbackUrl: hasDistinctHigh ? highUrl : '',
       // If the preview succeeds, upgrade it in the background.
@@ -60,6 +65,7 @@ const ImageCarousel = ({ car }) => {
   const [activeImage, setActiveImage] = useState(null);
   const [pendingImage, setPendingImage] = useState(null);
   const [failedSlideKey, setFailedSlideKey] = useState(null);
+  const [showOriginal, setShowOriginal] = useState(false);
 
   const currentIndexRef = useRef(0);
   const pendingImageRef = useRef(null);
@@ -85,6 +91,7 @@ const ImageCarousel = ({ car }) => {
     setCurrentIndex(0);
     setActiveImage(null);
     setFailedSlideKey(null);
+    setShowOriginal(false);
     updatePendingImage(null);
   }, [carKey, updatePendingImage]);
 
@@ -102,10 +109,10 @@ const ImageCarousel = ({ car }) => {
       carKey,
       index: safeCurrentIndex,
       slideKey: slide.key,
-      src: slide.previewUrl,
-      phase: 'preview',
-      fallbackUrl: slide.fallbackUrl,
-      upgradeUrl: slide.upgradeUrl,
+      src: showOriginal && slide.originalUrl ? slide.originalUrl : slide.previewUrl,
+      phase: showOriginal && slide.originalUrl ? 'original' : 'preview',
+      fallbackUrl: showOriginal && slide.originalUrl ? slide.previewUrl : slide.fallbackUrl,
+      upgradeUrl: showOriginal && slide.originalUrl ? '' : slide.upgradeUrl,
     };
 
     setFailedSlideKey(null);
@@ -116,7 +123,7 @@ const ImageCarousel = ({ car }) => {
         updatePendingImage(null);
       }
     };
-  }, [carKey, safeCurrentIndex, slide, isVideoSlide, updatePendingImage]);
+  }, [carKey, safeCurrentIndex, slide, isVideoSlide, showOriginal, updatePendingImage]);
 
   const handleCandidateLoad = useCallback((request) => {
     if (
@@ -197,6 +204,7 @@ const ImageCarousel = ({ car }) => {
 
     const nextIndex = (requestedIndex + slides.length) % slides.length;
     currentIndexRef.current = nextIndex;
+    setShowOriginal(false);
     setFailedSlideKey(null);
     setCurrentIndex(nextIndex);
   }, [slides]);
@@ -283,6 +291,19 @@ const ImageCarousel = ({ car }) => {
       )}
 
       <div className="carousel-wrapper" aria-busy={!isVideoSlide && (isLoadingCurrentImage || currentSlideFailed)}>
+        {!isVideoSlide && slide?.originalUrl && (
+          <button
+            type="button"
+            className={`carousel-quality-toggle${showOriginal ? ' active' : ''}`}
+            onClick={() => setShowOriginal((value) => !value)}
+            aria-pressed={showOriginal}
+            aria-label={showOriginal
+              ? (isArabic ? 'عرض الجودة العادية' : 'Show standard image quality')
+              : (isArabic ? 'عرض الصورة الأصلية عالية الجودة' : 'Show original HD image')}
+          >
+            {showOriginal ? 'Standard' : 'HD'}
+          </button>
+        )}
         {isVideoSlide ? (
           <video
             key={slide.src}
