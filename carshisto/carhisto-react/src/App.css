@@ -1,0 +1,904 @@
+/* Centering the banner */
+.banner-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: 3rem;  /* Space from top */
+  margin-bottom: 2rem; /* Space from bottom */
+  width: 100%;  /* Ensure the container takes up full width */
+  text-align: center;  /* Center the text */
+}
+
+.lang-switcher {
+  display: flex;
+  gap: 1rem;
+  justify-content: center;
+  align-items: center;
+}
+
+
+
+.banner-container a:hover {
+  transform: scale(1.03);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1);
+}
+
+/* Banner image styling */
+.banner-image {
+  width: 100%; /* Makes image responsive */
+  max-width: 180px; /* Prevents image from being too large */
+  height: auto; /* Maintain aspect ratio */
+  object-fit: contain; /* Ensure the image maintains its aspect ratio */
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  transition: all 0.3s ease;
+}
+
+/* Adjust image size on smaller screens */
+@media (max-width: 768px) {
+  .banner-image {
+    width: 90%;  /* Adjust to fit better on small screens */
+    height: auto; /* Ensure aspect ratio is maintained */
+  }
+}
+
+
+
+/* Container Styling */
+.container {
+  max-width: 1200px;
+  margin: auto;
+  padding: 1rem;
+  font-family: 'Segoe UI', sans-serif;
+}
+
+/* Headings */
+h1 {
+  text-align: center;
+  margin-bottom: 2rem;
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: #222;
+}
+
+/* Filters Wrapper */
+.filters-container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 1rem 1rem 2rem;
+  box-sizing: border-box;
+  background-color: #ffffff;
+  border-radius: 0.75rem;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+}
+
+/* Filters Layout */
+.filters {
+  gap: 1rem;
+}
+
+@media (max-width: 768px) {
+  .filters-container {
+    padding: 1rem;
+  }
+
+
+  .filter-group {
+    width: 100%;
+  }
+
+  .reset-btn {
+    width: 100%;
+    margin-left: 0;
+    margin-top: 1rem;
+  }
+}
+
+/* Individual Filter Group */
+.filter-group {
+  min-width: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem; /* tight label-input spacing */
+  margin-bottom: 0.5rem; /* reduced bottom spacing between groups */
+}
+
+.filter-group label {
+  margin-bottom: 0.4rem;
+  font-weight: 600;
+  color: #333;
+  font-size: 0.9rem;
+}
+
+/* Inputs & Selects */
+select,
+input[type='text'],
+input[type='number'] {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #ccc;
+  border-radius: 0.5rem;
+  font-size: 0.95rem;
+  transition: border 0.2s, box-shadow 0.2s;
+}
+
+select:focus,
+input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.3);
+  outline: none;
+}
+
+.select-like-input {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: #fff;
+  border: 1px solid #e6e6e6;
+  border-radius: 8px;
+  padding: 0.5rem 1.75rem 0.5rem 0.75rem;
+  font-size: 0.95rem;
+  line-height: 1;
+  width: 100%;
+  max-width: 320px; /* match your select widths */
+  box-sizing: border-box;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><path d='M5 7l5 5 5-5' stroke='%23666' stroke-width='2' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px;
+}
+
+/* optional: ensure selects and inputs align visually */
+.filters .filter-group select,
+.filters .filter-group input[type="number"],
+.filters .filter-group input[type="text"],
+.select-like-input {
+  height: 40px;
+}
+
+/* Reset Button */
+.reset-btn {
+  background-color: #2563eb;
+  color: white;
+  border: none;
+  padding: 0.5rem 1.25rem;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  font-weight: 500;
+  transition: background-color 0.2s ease;
+  align-self: flex-end;
+  margin-left: auto;
+}
+
+.reset-btn:hover {
+  background-color: #1e40af;
+}
+
+/* Vehicle Cards */
+.vehicle-results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 1.25rem;
+}
+
+.vehicle-card {
+  background-color: #ffffff;
+  border-radius: 0.75rem;
+  overflow: hidden;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05);
+}
+
+.vehicle-card:hover {
+  transform: scale(1.02);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+}
+
+/* Pagination */
+.pagination {
+  display: flex;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 2rem;
+}
+
+.pagination button {
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  border: none;
+  background-color: #1f2937;
+  color: white;
+  cursor: pointer;
+  font-size: 0.95rem;
+  transition: background-color 0.2s;
+}
+
+.pagination button:hover {
+  background-color: #374151;
+}
+
+.pagination button:disabled {
+  background-color: #9ca3af;
+  cursor: not-allowed;
+}
+
+/* Responsive Utilities */
+@media (max-width: 768px) {
+  .filters {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .filter-group {
+    width: 100%;
+    margin-bottom: 0; /* remove stacking margin if gap handles spacing */
+  }
+
+  .reset-btn {
+    width: 100%;
+    margin-left: 0;
+    margin-top: 0.5rem;
+  }
+}
+
+.total {
+  display: flex;
+  justify-content: center;
+  gap: 1rem;
+  margin-top: 2rem;
+}
+
+.cheapest {
+  border: 3px solid #22c55e; /* Tailwind green-500 equivalent */
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.4);
+}
+.go-back-btn {
+  position: fixed;
+  top: 1rem;
+  left: 1rem;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  background-color: rgba(255, 255, 255, 0.7); /* semi-transparent */
+  backdrop-filter: blur(8px); /* glassy blur */
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  padding: 0.5rem 1rem;
+  border-radius: 9999px; /* pill shape */
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #111;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  cursor: pointer;
+  transition: background-color 0.25s ease, transform 0.2s ease;
+}
+
+.go-back-btn:hover {
+  background-color: rgba(255, 255, 255, 0.9);
+  transform: scale(1.05);
+}
+
+.go-back-btn span {
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+.auction-buttons {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.auction-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.4rem 0.8rem;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  background-color: #f7f7f7;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.auction-btn.selected {
+  border-color: #007bff;
+  background-color: #e6f0ff;
+}
+
+.auction-btn:hover {
+  border-color: #007bff;
+}
+
+.auction-logo {
+  width: 64px;
+  height: 24px;
+  object-fit: contain;
+}
+
+/* --- Vehicle list card layout (image left, details middle, action right) --- */
+.vehicle-list-card {
+  display: grid;
+  grid-template-columns: 220px 1fr 220px;
+  gap: 1rem;
+  align-items: start;
+  background: #fff;
+  border-radius: 8px;
+  padding: 0.75rem;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.06);
+}
+
+.vlc-image img {
+  width: 100%;
+  height: 160px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.vlc-details {
+  padding: 0.25rem 0.5rem;
+}
+
+.vlc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.vlc-title {
+  font-size: 1.25rem;
+  margin: 0;
+  font-weight: 700;
+}
+
+.vlc-table { width: 100%; font-size: 0.95rem; }
+.vlc-table .label { width: 140px; color: #555; padding: 4px 0; }
+.vlc-table .value { color: #111; padding: 4px 0; }
+
+.vlc-action { text-align: center; padding: 0.5rem; }
+.vlc-price { font-size: 1.5rem; color: #2b6cb0; font-weight: 700; }
+.vlc-sub { font-size: 0.8rem; color: #777; margin-bottom: 0.5rem; }
+.vlc-buynow { margin: 0.5rem 0; color: #065f46; font-weight: 700; }
+.vlc-cta { background: #f59e0b; color: #fff; border: none; padding: 0.6rem 0.8rem; border-radius: 6px; cursor: pointer; font-weight: 700; }
+
+@media (max-width: 900px) {
+  .vehicle-list-card { grid-template-columns: 140px 1fr; }
+  .vlc-action { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+}
+
+.lyd-total {
+  color: #22c55e !important; /* Tailwind green-500 */
+  font-weight: 600;
+}
+
+.vehicle-card a,
+.vehicle-card a:link,
+.vehicle-card a:visited,
+.vehicle-card a:hover,
+.vehicle-card a:active {
+  text-decoration: none !important;
+  color: inherit !important; /* makes them the same color as surrounding text */
+}
+
+/* Many cards are wrapped with an <a> that is the direct child of .grid.
+   Target those anchors (and their children) so the underline is removed even
+   when the <a> is the parent of the .vehicle-card. Keep a pointer cursor and
+   provide a visible focus ring for keyboard users. */
+.grid > a,
+.grid > a * {
+  text-decoration: none !important;
+}
+
+.grid > a {
+  display: block; /* make anchor fill the grid cell */
+  cursor: pointer; /* show pointer to indicate clickable card */
+}
+
+.grid > a:focus {
+  outline: 3px solid rgba(37, 99, 235, 0.25);
+  outline-offset: 2px;
+}
+
+/* Modern page background */
+.app-container {
+  background: linear-gradient(180deg, #f5f7fb 0%, #eef2f7 60%); /* soft modern gradient */
+  min-height: 100vh;
+  padding: 1.25rem;
+}
+
+/* Filters slider (off-canvas) */
+.filters-slider {
+  position: fixed;
+  top: 0;
+  right: 0; /* slide from right for modern UX */
+  height: 100vh;
+  width: 320px;
+  max-width: 92%;
+  background: #fff;
+  box-shadow: -12px 0 30px rgba(16,24,40,0.12);
+  transform: translateX(110%);
+  transition: transform 300ms cubic-bezier(.2,.9,.2,1), opacity 200ms;
+  z-index: 1300;
+  overflow-y: auto;
+  border-left: 1px solid rgba(0,0,0,0.04);
+}
+
+.filters-slider.open {
+  transform: translateX(0);
+}
+
+.filters-slider.closed {
+  transform: translateX(110%);
+}
+
+/* If the page is RTL, flip the slide direction so closed/hidden works correctly */
+[dir='rtl'] .filters-slider {
+  right: auto;
+  left: 0;
+  box-shadow: 12px 0 30px rgba(16,24,40,0.12);
+}
+
+/* Sidebar column collapse behavior */
+.sidebar-column.collapsed { display: none; }
+
+@media (min-width: 1100px) {
+  .sidebar-column.collapsed { display: block; width: 0; visibility: hidden; }
+  .two-col { grid-template-columns: 0 1fr; }
+}
+
+.filters-slider .filters-container {
+  padding: 1rem;
+  background: transparent; /* container inside drawer uses white by default */
+  box-shadow: none;
+}
+
+.filters-slider-header {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.5rem 0.75rem 0 0;
+  background: transparent;
+}
+
+.filters-close-btn {
+  border: none;
+  background: #fff;
+  font-size: 1.5rem;
+  line-height: 1;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(2,6,23,0.08);
+  cursor: pointer;
+}
+
+/* Toggle button */
+.filters-toggle {
+  background: linear-gradient(90deg, #2563eb, #7c3aed);
+  color: #fff;
+  border: none;
+  padding: 0.6rem 1.4rem;
+  border-radius: 9999px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(99, 102, 241, 0.15);
+  font-size: 0.95rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  transition: all 0.25s ease-in-out;
+}
+
+/* Hover & active states */
+.filters-toggle:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(99, 102, 241, 0.25);
+}
+
+.filters-toggle:active {
+  transform: scale(0.96);
+}
+
+/* Mobile-friendly adjustments */
+@media (max-width: 768px) {
+  .filters-toggle {
+    position: fixed;
+    bottom: 1rem;
+    right: 1rem;
+    padding: 0.8rem 1.6rem;
+    font-size: 1rem;
+    z-index: 1000;
+  }
+}
+
+
+/* On larger screens keep a visible sidebar instead of drawer */
+@media (min-width: 1100px) {
+  .filters-slider {
+    position: relative;
+    transform: none;
+    width: 320px;
+    height: auto;
+    box-shadow: none;
+    border-left: none;
+  }
+
+  .filters-slider-header { display: none; }
+
+  .two-col { display: grid; grid-template-columns: 320px 1fr; gap: 1rem; }
+}
+
+/* Backdrop overlay when drawer is open (mobile) */
+.filters-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(2,6,23,0.48);
+  z-index: 1100;
+  backdrop-filter: blur(2px);
+}
+
+/* Sidebar column placeholder to maintain grid layout on desktop */
+.sidebar-column {
+  display: none; /* hidden on mobile, visible on desktop via media query */
+}
+
+/* When explicitly expanded (showFilters true) make the sidebar visible on mobile */
+.sidebar-column.expanded {
+  display: block;
+  position: relative; /* allow fixed child drawer to appear above backdrop */
+}
+
+.main-content {
+  min-height: 60vh;
+}
+
+@media (min-width: 1100px) {
+  .sidebar-column { display: block; }
+  .filters-backdrop { display: none; }
+}
+
+/* Header styles */
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.home-btn {
+  display: inline-block;
+  padding: 0.5rem 0.85rem;
+  background: transparent;
+  color: #111827;
+  font-weight: 700;
+  border-radius: 8px;
+  text-decoration: none;
+}
+
+.home-btn:hover { background: rgba(15,23,42,0.04); }
+
+.app-header-right { display: flex; gap: 0.5rem; }
+
+.lang-btn {
+  padding: 0.75rem 1.25rem;
+  background-color: #2563eb;
+  color: white;
+  font-weight: 600;
+  border-radius: 9999px; /* Pill shape */
+  border: none;
+  cursor: pointer;
+  transition: transform 0.3s ease, background-color 0.3s ease, box-shadow 0.3s ease;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lang-btn:hover {
+  background-color: #1e40af;
+  transform: scale(1.05);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.lang-btn.selected {
+  background-color: #4ade80;  /* Tailwind green-400 */
+  box-shadow: 0 4px 16px rgba(34, 197, 94, 0.2);
+}
+
+.lang-btn .lang-icon {
+  width: 18px; /* Adjust icon size */
+  height: auto;
+  object-fit: contain;
+}
+
+.lang-btn:focus {
+  outline: none;
+  border: 2px solid #22c55e;
+}
+
+/* Responsive adjustments for smaller screens */
+@media (max-width: 768px) {
+  .lang-btn {
+    padding: 0.5rem 1rem;
+  }
+}
+
+.apply-btn {
+  background: linear-gradient(90deg,#10b981,#059669);
+  color: white;
+  border: none;
+  padding: 0.5rem 0.9rem;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.apply-btn:hover { filter: brightness(0.95); transform: translateY(-1px); }
+
+
+/* Make filters inside drawer more spacious */
+.filters-container .filter-group {
+  background: #f9fafb;
+  border-radius: 10px;
+  /* padding: 0.75rem 1rem; */
+  transition: background 0.2s;
+}
+
+.filters-container .filter-group:hover {
+  background: #f3f4f6;
+}
+
+/* Improve filter labels */
+.filter-group label strong {
+  color: #1f2937;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+/* ===== Unified button base ===== */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 0.72rem 1rem;
+  border-radius: 10px;
+  font-weight: 700;
+  font-size: 0.95rem;
+  line-height: 1;
+  border: none;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+  box-shadow: 0 3px 10px rgba(16,24,40,0.06);
+}
+
+/* ===== Primary (Apply) ===== */
+.apply-btn {
+  background: linear-gradient(90deg, #2b6cf6 0%, #7c3aed 100%);
+  color: #fff;
+  text-shadow: 0 1px 0 rgba(0,0,0,0.06);
+  box-shadow: 0 6px 18px rgba(99,102,241,0.16);
+}
+.apply-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(99,102,241,0.22);
+}
+
+/* Slightly smaller-looking primary on mobile if needed */
+@media (max-width: 480px) {
+  .apply-btn { padding: 0.65rem 8rem; font-size: 0.93rem; }
+}
+
+/* ===== Secondary (Reset) ===== */
+.reset-btn {
+  background: #ffffff;
+  color: #374151;                /* dark gray text */
+  border: 1.25px solid #e6e8eb; /* subtle border */
+  box-shadow: 0 2px 6px rgba(2,6,23,0.04);
+}
+
+/* Hover for reset */
+.reset-btn:hover {
+  background: #f8fafc;
+  transform: translateY(-1px);
+}
+
+/* Disabled state for reset (when disabled attribute present) */
+.reset-btn:disabled,
+.reset-btn[disabled] {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+  background: #fbfbfb;
+  color: #9ca3af;
+  border-color: #f0f1f2;
+  box-shadow: none;
+}
+
+/* ===== Show Filters button (matches primary but slightly smaller) ===== */
+.show-filters-btn {
+  background: linear-gradient(90deg, #3b82f6 0%, #6366f1 100%);
+  color: #fff;
+  border-radius: 10px;
+  padding: 0.56rem 0.9rem;
+  font-weight: 700;
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(99,102,241,0.12);
+}
+.show-filters-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(99,102,241,0.18);
+}
+
+/* ===== Layout helper: make both buttons equal width side-by-side on desktop ===== */
+.button-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px; /* space between buttons */
+  margin-top: 1rem;
+}
+
+.button-row button {
+  flex: 1;
+  max-width: 160px;
+}
+
+.button-row .apply-btn,
+.button-row .reset-btn {
+  flex: 1 1 0;
+}
+
+/* If you want stacked on mobile */
+@media (max-width: 640px) {
+  .button-row {
+    flex-direction: column;
+  }
+}
+
+
+.lot-btn {
+  display: inline-block;
+  padding: 6px 12px;
+  margin: 4px 0;
+  background-color: #e3f2fd;
+  color: #0d47a1;
+  font-weight: 600;
+  border-radius: 6px;
+  font-size: 12px;
+  border: 1px solid #90caf9;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.lot-btn:hover {
+  background-color: #bbdefb;
+  transform: translateY(-1px);
+}
+
+.slick-slide {
+  box-sizing: border-box;
+  padding: 0 6px; /* spacing between slides */
+}
+
+.slick-list {
+  margin: 0 -4px; /* match your slide padding to avoid overflow */
+}
+
+/* Mobile: force slick track/slide to full width and use flex so slides don't shrink */
+@media (max-width: 768px) {
+  .slick-slider .slick-list {
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+  }
+
+  .slick-slider .slick-track {
+    display: flex !important;
+    width: 100% !important;
+    /* allow react-slick to manage transform/translate for sliding */
+    margin-left: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  .slick-slider .slick-slide {
+    display: block !important;
+    flex: 0 0 100% !important;
+    width: 100% !important;
+    min-width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    /* allow react-slick to manage transforms on slides */
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .slick-slider .slick-slide > div {
+    width: 100% !important;
+    box-sizing: border-box !important;
+    padding: 0 !important;
+  }
+
+  /* Ensure the visible card fills the slide and doesn't leave space for peeking neighbors */
+  .slick-slider .vehicle-card {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Remove any list-level negative margins on mobile that can shift slide alignment */
+  .slick-list {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Mobile scroll-snap fallback styles */
+  .mobile-snap-wrapper { width: 100%; }
+  .mobile-snap-wrapper { position: relative; }
+  .mobile-snap {
+    display: flex;
+    gap: 0;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    width: 100%;
+  }
+
+  .mobile-snap-slide {
+    scroll-snap-align: start;
+    flex: 0 0 100%;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 0 0; /* no side padding so slide fills viewport */
+  }
+
+  /* place arrows and dots under the slide on mobile */
+  .mobile-controls {
+    position: static;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+    margin-top: 12px;
+    pointer-events: auto;
+    padding: 0;
+  }
+
+  .mobile-controls .mobile-arrow {
+    background: #2563eb;
+    color: #fff;
+    border: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(37,99,235,0.18);
+    cursor: pointer;
+  }
+
+  .mobile-controls .dots { pointer-events: auto; }
+}
+
+/* Fix lazy-load wrapper shrinking width on mobile */
+.lazy-load-image-background {
+  display: block !important;
+  width: 100% !important;
+}
+
+.lazy-load-image-background img {
+  width: 100% !important;
+  display: block !important;
+}
+
+/* IT4_FILTERSLIDER_RANGE_FIX */
+/* Range-pair inputs (year, odometer, buyNowPrice) sit inside
+   <div class="flex gap-2"> with no width directive on children. Default
+   intrinsic width based on placeholder is ~50px which looks tiny.
+   Force them to fill the flex container. */
+.filter-group .flex > input,
+.filter-group .flex > select { flex: 1 1 0; min-width: 0; width: 100%; }

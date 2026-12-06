@@ -1,0 +1,419 @@
+/* ------------------------------------------------------------------ */
+/* /search — static sidebar faceted search (Copart/IAAI style)         */
+/* Scoped under st- prefixed classes so it never collides with the     */
+/* live /search (App.css) styles.                                      */
+/* ------------------------------------------------------------------ */
+
+.st-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 1rem;
+}
+
+.st-lot-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 320px;
+}
+
+.st-lot-input {
+  flex: 1;
+  min-width: 200px;
+  padding: 10px 14px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.st-lot-input:focus {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.st-lot-clear {
+  padding: 8px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.st-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-inline-label {
+  font-size: 13px;
+  color: #374151;
+  font-weight: 600;
+}
+
+.st-topbar-right select {
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 13px;
+  background: #fff;
+}
+
+.st-mobile-filters-btn {
+  display: none;
+  padding: 9px 16px;
+  border: 1px solid #2563eb;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.st-mobile-done {
+  display: none;
+}
+
+/* ---- Layout: static sidebar + results ---- */
+.st-layout {
+  display: grid;
+  grid-template-columns: 288px 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+.st-sidebar-col {
+  position: sticky;
+  top: 12px;
+}
+
+.st-sidebar {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  overflow: hidden;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+}
+
+.st-sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid #e5e7eb;
+  position: sticky;
+  top: 0;
+  background: #fff;
+  z-index: 1;
+}
+
+.st-sidebar-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.st-reset {
+  border: none;
+  background: none;
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.st-reset:disabled {
+  color: #9ca3af;
+  cursor: default;
+}
+
+.st-section {
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.st-section-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+}
+
+.st-section-head:hover {
+  background: #f9fafb;
+}
+
+.st-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.st-chevron {
+  color: #6b7280;
+  font-size: 16px;
+  width: 16px;
+  text-align: center;
+}
+
+.st-section-body {
+  padding: 4px 16px 14px;
+}
+
+/* ---- Auction toggle ---- */
+.st-auction-row {
+  display: flex;
+  gap: 8px;
+}
+
+.st-auction-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.st-auction-btn img {
+  height: 20px;
+  object-fit: contain;
+}
+
+.st-auction-btn.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 1px #2563eb inset;
+}
+
+/* ---- Checkbox lists ---- */
+.st-checklist-search {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.st-checklist-scroll {
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.st-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 13px;
+  color: #374151;
+  cursor: pointer;
+}
+
+.st-check input {
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+
+.st-hidesold {
+  padding: 12px 16px;
+  font-weight: 600;
+}
+
+.st-empty {
+  font-size: 12px;
+  color: #9ca3af;
+  padding: 6px 2px;
+}
+
+/* ---- Fields / ranges ---- */
+.st-field {
+  margin-bottom: 10px;
+}
+
+.st-field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b7280;
+  margin-bottom: 4px;
+}
+
+.st-field select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 13px;
+  background: #fff;
+}
+
+.st-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-range input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.st-range span {
+  color: #9ca3af;
+}
+
+.st-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.st-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.st-radio input {
+  display: none;
+}
+
+.st-radio.selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+/* ---- Results ---- */
+.st-main {
+  min-width: 0;
+}
+
+.st-results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.st-count {
+  font-size: 14px;
+  color: #374151;
+  font-weight: 600;
+}
+
+.st-noresults {
+  padding: 40px 16px;
+  text-align: center;
+  color: #6b7280;
+  font-size: 15px;
+}
+
+.st-mobile-backdrop {
+  display: none;
+}
+
+/* ---- Responsive: collapse sidebar into a drawer ---- */
+@media (max-width: 900px) {
+  .st-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .st-mobile-filters-btn {
+    display: inline-block;
+  }
+
+  .st-sidebar-col {
+    position: static;
+  }
+
+  .st-sidebar-col:not(.mobile-open) {
+    display: none;
+  }
+
+  .st-sidebar-col.mobile-open {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    padding: 12px;
+    overflow: auto;
+  }
+
+  .st-sidebar-col.mobile-open .st-mobile-done {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    width: 100%;
+    margin-bottom: 8px;
+    padding: 10px 14px;
+    border: 1px solid #2563eb;
+    border-radius: 8px;
+    background: #2563eb;
+    color: #fff;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .st-sidebar-col.mobile-open .st-mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: -1;
+  }
+
+  .st-sidebar-col.mobile-open .st-sidebar {
+    max-height: none;
+  }
+}
+
+/* RTL niceties (Arabic) */
+[dir='rtl'] .st-badge {
+  margin-left: 0;
+}

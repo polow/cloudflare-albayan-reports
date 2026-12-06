@@ -1,0 +1,37 @@
+.skeleton-card {
+  background: white;
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+  display: flex;
+  flex-direction: column;
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #e0e0e0 25%, #f7f7f7 50%, #e0e0e0 75%);
+  background-size: 400% 100%;
+  border-radius: 6px;
+  animation: shimmer 1.2s infinite;
+}
+
+.skeleton-img {
+  width: 100%;
+  height: 160px;
+  margin-bottom: 12px;
+}
+
+.skeleton-text {
+  height: 16px;
+  width: 80%;
+  margin-bottom: 10px;
+}
+
+.skeleton-text.short {
+  width: 50%;
+}
+
+/* Animation */
+@keyframes shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}

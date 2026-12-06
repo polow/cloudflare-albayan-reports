@@ -1,0 +1,240 @@
+.carousel-container {
+  position: relative;
+  width: 100%;
+  max-width: 1100px;
+  margin: auto;
+  overflow: hidden;
+}
+
+.carousel-wrapper {
+  min-height: 400px;
+  background: #f3f4f6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  isolation: isolate;
+}
+
+/* Both the active and incoming image occupy the same stable gallery stage. */
+.carousel-image {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 600px;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.carousel-image.is-active {
+  position: relative;
+  z-index: 1;
+  opacity: 1;
+}
+
+.carousel-image.is-pending {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  max-height: 600px;
+  object-fit: contain;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Lightweight CSS placeholder; it makes no network request. */
+.carousel-skeleton {
+  position: absolute;
+  inset: 0;
+  min-height: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: linear-gradient(110deg, #f3f4f6 25%, #e5e7eb 42%, #f3f4f6 60%);
+  background-size: 200% 100%;
+  animation: carousel-skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+.carousel-skeleton-mark {
+  width: 42px;
+  height: 30px;
+  border: 2px solid #cbd5e1;
+  border-radius: 5px;
+  opacity: 0.65;
+  position: relative;
+}
+
+.carousel-skeleton-mark::before {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  top: 5px;
+  inset-inline-start: 6px;
+  border-radius: 50%;
+  background: #cbd5e1;
+}
+
+.carousel-skeleton-mark::after {
+  content: '';
+  position: absolute;
+  inset-inline: 5px;
+  bottom: 5px;
+  height: 10px;
+  background: #cbd5e1;
+  clip-path: polygon(0 100%, 35% 15%, 55% 65%, 72% 35%, 100% 100%);
+}
+
+@keyframes carousel-skeleton-shimmer {
+  to { background-position-x: -200%; }
+}
+
+.carousel-unavailable {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  color: #64748b;
+  font-size: 0.95rem;
+  text-align: center;
+  background: #f3f4f6;
+}
+
+/* Keep the previous photo visible while the next database URL is loading. */
+.carousel-loading {
+  position: absolute;
+  inset-inline-end: 12px;
+  bottom: 12px;
+  z-index: 3;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.72);
+  color: #fff;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  background: rgba(0, 0, 0, 0.5);
+  color: white;
+  border: none;
+  font-size: 1.5rem;
+  padding: 0.5rem 0.8rem;
+  cursor: pointer;
+  border-radius: 50%;
+  z-index: 4;
+}
+
+.nav:hover {
+  background: rgba(0, 0, 0, 0.72);
+}
+
+.nav:focus-visible,
+.carousel-video-shortcut:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 3px;
+}
+
+.prev {
+  left: 10px;
+}
+
+.next {
+  right: 10px;
+}
+
+[dir='rtl'] .nav.prev {
+  left: auto;
+  right: 10px;
+}
+
+[dir='rtl'] .nav.next {
+  right: auto;
+  left: 10px;
+}
+
+.carousel-wrapper video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 600px;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+  border-radius: 8px;
+}
+
+.carousel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  padding: 0.65rem 0.15rem 0;
+}
+
+.carousel-position {
+  color: #4b5563;
+  font-size: 0.9rem;
+}
+
+.carousel-video-shortcut {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.55rem 0.95rem;
+  background: #1f2937;
+  color: #fff;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.carousel-video-shortcut:hover {
+  background: #374151;
+}
+
+.carousel-video-shortcut.active,
+.carousel-video-shortcut:disabled {
+  background: #4b5563;
+  cursor: default;
+  opacity: 0.9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .carousel-skeleton {
+    animation: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .carousel-wrapper {
+    min-height: 260px;
+  }
+
+  .nav {
+    font-size: 1.2rem;
+    padding: 0.4rem 0.6rem;
+  }
+
+  .carousel-footer {
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+  }
+
+  .carousel-video-shortcut {
+    font-size: 0.82rem;
+    padding: 0.5rem 0.75rem;
+  }
+}

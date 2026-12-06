@@ -1,0 +1,306 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+ * Tailwind preflight resets every <img> and <svg> to
+ *     display: block;
+ *     max-width: 100%;
+ *     height: auto;
+ * which beats the `.lang-btn .lang-icon { width: 18px }` rule in App.css and
+ * blows the language-switcher flags up to viewport width.
+ *
+ * Pin the size inside `@layer base` so it lands AFTER preflight in the
+ * cascade but at the same specificity, then a real component class can still
+ * override it later if needed.
+ * ------------------------------------------------------------------------ */
+@layer base {
+  .lang-switcher {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .lang-switcher img,
+  .lang-switcher svg,
+  .lang-switcher .lang-icon {
+    width: 22px;
+    height: 16px;
+    max-width: 22px;
+    max-height: 16px;
+    object-fit: contain;
+    display: inline-block;
+    flex: 0 0 auto;
+  }
+
+  .lang-switcher button,
+  .lang-switcher a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: 9999px;
+    background-color: #2563eb;
+    color: #ffffff;
+    border: none;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.2s ease, transform 0.2s ease;
+  }
+
+  .lang-switcher button:hover,
+  .lang-switcher a:hover {
+    background-color: #1e40af;
+    transform: scale(1.03);
+  }
+
+  .lang-switcher button.selected,
+  .lang-switcher a.selected,
+  .lang-switcher button[aria-pressed='true'],
+  .lang-switcher a[aria-pressed='true'] {
+    background-color: #16a34a;
+  }
+
+  .lang-switcher button:focus-visible,
+  .lang-switcher a:focus-visible {
+    outline: 2px solid #22c55e;
+    outline-offset: 2px;
+  }
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code {
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
+    monospace;
+}
+
+/* Lightweight shell for the Suspense fallback in src/index.js */
+.app-loading {
+  min-height: 60vh;
+}
+/* RTL flex flip — applies only to descendants of dir="rtl" */
+[dir="rtl"] .flex-row {
+  flex-direction: row-reverse;
+}
+[dir="rtl"] .md\:flex-row {
+  flex-direction: row-reverse;
+}
+[dir="rtl"] .text-left { text-align: right; }
+[dir="rtl"] .text-right { text-align: left; }
+[dir="rtl"] .ml-auto { margin-left: 0; margin-right: auto; }
+[dir="rtl"] .mr-auto { margin-right: 0; margin-left: auto; }
+/* Force text alignment inside RTL grids */
+[dir="rtl"] .grid > * {
+  text-align: right;
+}
+[dir="rtl"] .text-center { text-align: center; }   /* keep explicit centering */
+/* RTL flex/grid alignment patches */
+[dir="rtl"] .flex-row,
+[dir="rtl"] .md\:flex-row {
+  flex-direction: row-reverse;
+}
+[dir="rtl"] .text-left { text-align: right; }
+[dir="rtl"] .text-right { text-align: left; }
+[dir="rtl"] .ml-auto { margin-left: 0; margin-right: auto; }
+[dir="rtl"] .mr-auto { margin-right: 0; margin-left: auto; }
+[dir="rtl"] .grid > * { text-align: right; }
+[dir="rtl"] .text-center { text-align: center; }
+/* RTL flex/grid alignment patches */
+[dir="rtl"] .flex-row,
+[dir="rtl"] .md\:flex-row {
+  flex-direction: row-reverse;
+}
+[dir="rtl"] .text-left { text-align: right; }
+[dir="rtl"] .text-right { text-align: left; }
+[dir="rtl"] .ml-auto { margin-left: 0; margin-right: auto; }
+[dir="rtl"] .mr-auto { margin-right: 0; margin-left: auto; }
+[dir="rtl"] .grid > * { text-align: right; }
+[dir="rtl"] .text-center { text-align: center; }
+
+/* Tighten summary rows so value sits next to label, not at the far edge */
+.bg-gray-50 .flex.justify-between {
+  justify-content: flex-end;
+  gap: 1.25rem;
+}
+[dir="rtl"] .bg-gray-50 .flex.justify-between {
+  justify-content: flex-start;  /* in RTL, flex-start = right side */
+  gap: 1.25rem;
+}
+
+/* Center the page container in both LTR and RTL */
+.container {
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+/* Cluster inland/sea fees together inside shipping boxes, not pushed to edges */
+.vehicle-card .flex.justify-between {
+  justify-content: flex-start;
+  gap: 1.25rem;
+}
+[dir="rtl"] .vehicle-card .flex.justify-between {
+  flex-direction: row;            /* override the global RTL row-reverse */
+  justify-content: flex-end;       /* in RTL, flex-end = right side */
+  gap: 1.25rem;
+}
+
+/* In RTL, position the "Cheapest" badge on the left side instead of right */
+[dir="rtl"] .vehicle-card .absolute.top-2.right-2 {
+  right: auto;
+  left: 0.5rem;
+}
+
+/* Shared search-bar styling: /search and vehicle detail pages */
+/* Container */
+.lot-search-container {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin: 1rem 0;
+}
+
+/* Modern input field with typing animation */
+.lot-search-input {
+  padding: 0.6rem 1rem;
+  border-radius: 9999px;
+  border: 1px solid #ddd;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+  min-width: 220px;
+  max-width: 300px;
+  width: 100%;
+  box-sizing: border-box;
+  transition: all 0.3s ease-in-out;
+  outline: none;
+}
+
+/* Input focus glow */
+.lot-search-input:focus {
+  border-color: #3b82f6;
+  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.25);
+}
+
+/* Animate shadow pulse while typing */
+.lot-search-input.typing {
+  animation: pulse 1s infinite alternate;
+}
+
+@keyframes pulse {
+  0% { box-shadow: 0 2px 6px rgba(0,0,0,0.08); }
+  100% { box-shadow: 0 4px 12px rgba(59,130,246,0.25); }
+}
+
+/* Primary button (Search) */
+.lot-search-button {
+  padding: 0.5rem 1rem;
+  border-radius: 9999px;
+  border: none;
+  background: linear-gradient(90deg, #4f46e5, #3b82f6);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+  transition: all 0.2s ease-in-out;
+}
+
+.lot-search-button:hover {
+  transform: translateY(-2px) scale(1.03);
+  box-shadow: 0 6px 10px rgba(0,0,0,0.15);
+}
+
+.lot-search-button:active {
+  transform: translateY(0) scale(0.98);
+  box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+}
+
+/* Secondary button (Clear) */
+.lot-clear-button {
+  padding: 0.5rem 1rem;
+  border-radius: 9999px;
+  border: 1px solid #ddd;
+  background: #f3f4f6;
+  color: #374151;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease-in-out;
+}
+
+.lot-clear-button:hover {
+  background: #e5e7eb;
+  transform: scale(1.03);
+}
+
+.lot-clear-button:active {
+  background: #d1d5db;
+  transform: scale(0.98);
+}
+
+/* Mobile: stack vertically */
+@media (max-width: 480px) {
+  .lot-search-container {
+    flex-direction: column;
+  }
+
+  .lot-search-input,
+  .lot-search-button,
+  .lot-clear-button {
+    width: 60vw;
+  }
+}
+
+
+/* Arabic typography: self-hosted IBM Plex Sans Arabic; English remains unchanged. */
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  src: url('./assets/fonts/ibm-plex-sans-arabic-400.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  src: url('./assets/fonts/ibm-plex-sans-arabic-500.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  src: url('./assets/fonts/ibm-plex-sans-arabic-600.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'IBM Plex Sans Arabic';
+  src: url('./assets/fonts/ibm-plex-sans-arabic-700.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+html[lang='ar'] body,
+html[lang='ar'] body *:not(code):not(pre) {
+  font-family: 'IBM Plex Sans Arabic', sans-serif;
+}
+
+
+/* Compact Copart / IAAI auction logos */
+.auction-source-logo {
+  display: inline-block !important;
+  width: auto !important;
+  height: 20px !important;
+  max-width: 58px !important;
+  max-height: 20px !important;
+  object-fit: contain !important;
+  flex: 0 0 auto !important;
+}
